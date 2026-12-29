@@ -10,6 +10,8 @@ import java.io.Serializable;
 @Accessors(chain = true)
 @Schema(description = "备用rss")
 public class StandbyRss implements Serializable {
+    private String sourceId;
+
     /**
      * 字幕组
      */

@@ -19,6 +19,11 @@ import java.util.List;
 @Accessors(chain = true)
 @Schema(description = "订阅")
 public class Ani implements Serializable {
+    private String formBatch;
+    private String sourceId;
+    private Long ruleRevision;
+    private List<TorrentBan> torrentBans;
+
     public static final String OFFSET_SCOPE_RENAME = "RENAME";
     public static final String OFFSET_SCOPE_EPISODE = "EPISODE";
     public static final String OFFSET_SCOPE_BOTH = "BOTH";

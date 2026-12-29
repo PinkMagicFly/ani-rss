@@ -190,8 +190,7 @@ public class qBittorrent implements BaseDownload {
             Optional<TorrentsInfo> optionalTorrentsInfo = torrentsInfos
                     .stream()
                     .filter(torrentsInfo ->
-                            torrentsInfo.getHash().equals(hash) ||
-                                    torrentsInfo.getName().equals(name)
+                            torrentsInfo.getHash().equalsIgnoreCase(hash)
                     )
                     .findFirst();
             if (optionalTorrentsInfo.isPresent()) {

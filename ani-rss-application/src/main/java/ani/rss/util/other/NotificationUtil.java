@@ -1,5 +1,6 @@
 package ani.rss.util.other;
 
+import ani.rss.state.Activity;
 import ani.rss.entity.Ani;
 import ani.rss.entity.Config;
 import ani.rss.entity.NotificationConfig;
@@ -51,7 +52,7 @@ public class NotificationUtil {
     public static void send(Config config, Ani ani, String text, NotificationStatusEnum notificationStatusEnum) {
         List<NotificationTask> tasks = getNotificationTasks(config, ani, text, notificationStatusEnum);
         for (NotificationTask task : tasks) {
-            EXECUTOR_SERVICE.execute(() -> execute(task));
+            Activity.submit(EXECUTOR_SERVICE, () -> execute(task));
         }
     }
 
@@ -65,13 +66,6 @@ public class NotificationUtil {
     }
 
     private static List<NotificationTask> getNotificationTasks(Config config, Ani ani, String text, NotificationStatusEnum notificationStatusEnum) {
-        Boolean isMessage = ani.getMessage();
-
-        if (!isMessage) {
-            // 未开启此订阅通知
-            return List.of();
-        }
-
         List<NotificationConfig> notificationConfigList = config.getNotificationConfigList();
         notificationConfigList = notificationConfigList
                 .stream()
@@ -88,6 +82,8 @@ public class NotificationUtil {
             // 通知状态可能被删除
             statusList = statusList.stream().filter(Objects::nonNull).toList();
 
+            boolean upload = notificationType == NotificationTypeEnum.OPEN_LIST_UPLOAD;
+            if (!Boolean.TRUE.equals(upload ? ani.getUpload() : ani.getMessage())) continue;
             if (!enable) {
                 // 未开启
                 continue;

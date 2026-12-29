@@ -1,10 +1,10 @@
 package ani.rss.controller;
 
+import ani.rss.state.Activity;
 import ani.rss.annotation.Auth;
 import ani.rss.entity.Ani;
 import ani.rss.entity.web.Result;
 import ani.rss.service.ScrapeService;
-import cn.hutool.core.thread.ThreadUtil;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.annotation.Resource;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -22,7 +22,7 @@ public class ScrapeController extends BaseController {
     @Operation(summary = "刮削")
     @PostMapping("/scrape")
     public Result<Void> scrape(@RequestParam("force") Boolean force, @RequestBody Ani ani) {
-        ThreadUtil.execute(() ->
+        Activity.submit(() ->
                 scrapeService.scrape(ani, force)
         );
 

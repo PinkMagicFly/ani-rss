@@ -30,7 +30,9 @@ public class RenameUtil {
         String title = ani.getTitle();
         Boolean ova = ani.getOva();
 
+        item.setSourceId(ani.getSourceId()).setScopeSnapshot(ani.getOffsetScope()).setOffsetSnapshot(offset);
         if (ova) {
+            item.setSourceEpisode(1.0).setOffsetSnapshot(0);
             title = renameDel(title);
             item.setReName(title);
             return true;
@@ -72,6 +74,7 @@ public class RenameUtil {
         double renameEpisode = sourceEpisode + (isOffsetRename(ani) ? offset : 0);
         double markerEpisode = sourceEpisode + (isOffsetEpisode(ani) ? offset : 0);
         item
+                .setSourceEpisode(sourceEpisode)
                 .setEpisode(renameEpisode)
                 .setEpisodeMarkerToken(getSeasonEpisodeToken(season, markerEpisode));
 

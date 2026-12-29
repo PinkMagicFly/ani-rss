@@ -1,0 +1,78 @@
+package ani.rss.state;
+
+import ani.rss.entity.Ani;
+import ani.rss.entity.StandbyRss;
+import ani.rss.entity.TorrentBan;
+
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+public final class SubscriptionRules {
+    private SubscriptionRules() {}
+
+    public static String stable(String... parts) {
+        return UUID.nameUUIDFromBytes(String.join("\0", parts).getBytes(StandardCharsets.UTF_8)).toString();
+    }
+
+    private static boolean missing(String value) {
+        return value == null || value.isBlank();
+    }
+
+    public static void initialize(Ani ani) {
+        if (missing(ani.getUrl()) || missing(ani.getTitle()) || ani.getSeason() == null
+                || ani.getTitle().matches(".*[/\\\\].*") || Set.of(".", "..").contains(ani.getTitle())) {
+            throw new IllegalArgumentException("订阅 url、title 或 season 无效");
+        }
+        if (missing(ani.getId())) ani.setId(stable(ani.getUrl(), ani.getTitle(), ani.getSeason().toString()));
+        if (missing(ani.getSourceId())) ani.setSourceId(stable(ani.getId(), "main"));
+        if (ani.getStandbyRssList() == null) ani.setStandbyRssList(new ArrayList<>());
+        Set<String> ids = new HashSet<>();
+        ids.add(ani.getSourceId());
+        for (StandbyRss rss : ani.getStandbyRssList()) {
+            if (rss == null || missing(rss.getUrl())) throw new IllegalArgumentException("备源 url 缺失");
+            if (missing(rss.getSourceId())) rss.setSourceId(stable(ani.getId(), "standby", rss.getUrl().trim()));
+            if (!ids.add(rss.getSourceId())) throw new IllegalArgumentException("来源 ID 冲突，请核对重复备源");
+            if (rss.getOffset() == null) rss.setOffset(0);
+        }
+        if (ani.getRuleRevision() == null) ani.setRuleRevision(0L);
+        if (ani.getRuleRevision() < 0) throw new IllegalArgumentException("ruleRevision 无效");
+        if (ani.getNotDownload() == null) ani.setNotDownload(new ArrayList<>());
+        for (Double n : ani.getNotDownload()) {
+            if (n == null || !Double.isFinite(n)) throw new IllegalArgumentException("notDownload 无效");
+        }
+        List<TorrentBan> bans = new ArrayList<>();
+        if (ani.getTorrentBans() != null) {
+            for (TorrentBan ban : ani.getTorrentBans()) {
+                String hash = missing(ban.infoHash()) ? null : ban.infoHash().trim().toLowerCase(Locale.ROOT);
+                List<String> aliases = ban.aliases() == null ? List.of() : ban.aliases().stream().distinct().toList();
+                if ((hash == null && aliases.isEmpty()) || aliases.stream().anyMatch(SubscriptionRules::missing)) {
+                    throw new IllegalArgumentException("禁种规则缺少身份");
+                }
+                bans.add(new TorrentBan(hash, aliases));
+            }
+        }
+        ani.setTorrentBans(bans);
+    }
+
+    /** The caller holds the subscription write lock through persistence. */
+    public static void edit(Ani current, Ani incoming) {
+        if (!Objects.equals(current.getFormBatch(), incoming.getFormBatch())
+                || !Objects.equals(current.getRuleRevision(), incoming.getRuleRevision())
+                || incoming.getNotDownload() == null || incoming.getTorrentBans() == null) {
+            throw new IllegalArgumentException("订阅规则已更新或表单版本过旧，请刷新后重试");
+        }
+        incoming.setId(current.getId()).setSourceId(current.getSourceId()).setFormBatch(current.getFormBatch());
+        initialize(incoming);
+        if (!current.getNotDownload().equals(incoming.getNotDownload())
+                || !current.getTorrentBans().equals(incoming.getTorrentBans())) {
+            incoming.setRuleRevision(Math.incrementExact(current.getRuleRevision()));
+        }
+    }
+
+    public static void preserve(Ani current, Ani incoming) {
+        incoming.setId(current.getId()).setSourceId(current.getSourceId()).setFormBatch(current.getFormBatch())
+                .setNotDownload(current.getNotDownload()).setTorrentBans(current.getTorrentBans())
+                .setRuleRevision(current.getRuleRevision());
+        initialize(incoming);
+    }
+}

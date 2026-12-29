@@ -87,7 +87,6 @@ public class OpenListUploadNotification implements BaseNotification {
 
         String openListUploadPath = notificationConfig.getOpenListUploadPath();
         String openListUploadOvaPath = notificationConfig.getOpenListUploadOvaPath();
-        Boolean deleteOldEpisode = notificationConfig.getOpenListUploadDeleteOldEpisode();
 
         // 本地位置
         String localPath = SpringUtil.getBean(DownloadService.class).getDownloadPath(ani);
@@ -114,10 +113,6 @@ public class OpenListUploadNotification implements BaseNotification {
         if (ova) {
             uploadOva(localPath, target);
             return true;
-        }
-
-        if (deleteOldEpisode) {
-            deleteOldEpisode(localPath, target);
         }
 
         upload(ani, localPath, target);
@@ -203,7 +198,6 @@ public class OpenListUploadNotification implements BaseNotification {
     }
 
     private void upload(Ani ani, String localFilePath, String cloudFilePath) {
-        Boolean openListUploadDeleteLocalFile = notificationConfig.getOpenListUploadDeleteLocalFile();
 
         // 云端文件列表 存储为MAP便于根据文件名寻找
         Map<String, OpenListFileInfo> cloudFileMap = fileList(cloudFilePath)
@@ -234,23 +228,13 @@ public class OpenListUploadNotification implements BaseNotification {
                     continue;
                 }
 
-                log.info("云端存在同名文件且大小不一致，删除后重传 {}", name);
-                postApi("fs/remove")
-                        .body(GsonStatic.toJson(Map.of(
-                                "dir", cloudFilePath,
-                                "names", List.of(name)
-                        ))).then(HttpResponse::isOk);
+                log.warn("云端同名文件大小不一致，暂缓并等待核对");
+                continue;
             }
 
             log.info("文件上传: {} => {}", file, cloudFilePath);
 
-            if (!uploadFile(file.getAbsolutePath(), cloudFilePath)) {
-                continue;
-            }
-            if (openListUploadDeleteLocalFile) {
-                log.info("删除本地文件 {}", file);
-                FileUtil.del(file);
-            }
+            uploadFile(file.getAbsolutePath(), cloudFilePath);
         }
     }
 

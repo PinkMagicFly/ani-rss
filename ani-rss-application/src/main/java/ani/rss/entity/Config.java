@@ -16,6 +16,9 @@ import java.util.List;
 @Accessors(chain = true)
 @Schema(description = "设置")
 public class Config implements Serializable {
+    private Integer schemaVersion;
+    private String batchId;
+
     /**
      * Mikan Host
      */

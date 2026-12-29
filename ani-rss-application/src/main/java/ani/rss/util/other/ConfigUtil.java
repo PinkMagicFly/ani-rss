@@ -1,7 +1,6 @@
 package ani.rss.util.other;
 
 import ani.rss.commons.FileUtils;
-import ani.rss.commons.GsonStatic;
 import ani.rss.commons.URLUtils;
 import ani.rss.entity.Config;
 import ani.rss.entity.Login;
@@ -9,7 +8,8 @@ import ani.rss.entity.NotificationConfig;
 import ani.rss.entity.RssDownloadRuleTemplate;
 import ani.rss.enums.BgmTokenTypeEnum;
 import ani.rss.enums.SortTypeEnum;
-import ani.rss.service.ClearService;
+import ani.rss.state.LocalFiles;
+import ani.rss.state.Settings;
 import ani.rss.util.basic.LogUtil;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.bean.DynaBean;
@@ -17,37 +17,34 @@ import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.date.DatePattern;
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.io.IoUtil;
 import cn.hutool.core.lang.func.Func1;
 import cn.hutool.core.lang.func.LambdaUtil;
 import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.util.ArrayUtil;
 import cn.hutool.core.util.RandomUtil;
-import cn.hutool.core.util.ZipUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.SecureUtil;
-import cn.hutool.extra.spring.SpringUtil;
 import cn.hutool.system.OsInfo;
 import cn.hutool.system.SystemUtil;
-import lombok.Cleanup;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.io.IOException;
 import java.io.File;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.stream.Stream;
 
 @Slf4j
 public class ConfigUtil {
 
-    public static final Config CONFIG = new Config();
+    public static final Config CONFIG = defaults();
     public static final String FILE_NAME = "config.v2.json";
 
     /*
       默认配置
      */
-    static {
+    public static Config defaults() {
         String rootPath = "/Media";
 
         OsInfo osInfo = SystemUtil.getOsInfo();
@@ -109,7 +106,7 @@ public class ConfigUtil {
                 telegram.org
                 """;
 
-        CONFIG.setRssSleepMinutes(15)
+        return new Config().setRssSleepMinutes(15)
                 .setMikanHost("https://mikanani.me")
                 .setTmdbApi("https://api.themoviedb.org")
                 .setTmdbApiKey("")
@@ -278,108 +275,56 @@ public class ConfigUtil {
     /**
      * 加载设置
      */
-    public static synchronized void load() {
-        File configFile = getConfigFile();
-
-        if (!configFile.exists()) {
-            FileUtil.writeUtf8String(GsonStatic.toJson(CONFIG), configFile);
-        }
-        String s = FileUtil.readUtf8String(configFile);
-
-        CopyOptions copyOptions = CopyOptions
-                .create()
-                .setIgnoreNullValue(true);
-        BeanUtil.copyProperties(GsonStatic.fromJson(s, Config.class), CONFIG, copyOptions);
-        format(CONFIG);
+    public static void load() throws IOException {
+        Settings.Batch batch = Settings.load(getConfigDir().toPath(), new LinkedHashSet<>());
+        if (batch.legacy()) throw new IOException("旧配置尚未转换");
+        BeanUtil.copyProperties(batch.config(), CONFIG);
+        AniUtil.ANI_LIST.clear();
+        AniUtil.ANI_LIST.addAll(batch.subscriptions());
         LogUtil.loadLogback();
-        log.debug("加载配置文件 {}", configFile);
         TorrentUtil.load();
     }
 
-    /**
-     * 将设置保存到磁盘
-     */
-    public static synchronized void sync() {
-        File configFile = getConfigFile();
-        log.debug("保存配置 {}", configFile);
-        try {
-            ConfigUtil.format(CONFIG);
-            String json = GsonStatic.toJson(CONFIG);
-            File temp = new File(configFile + ".temp");
-            FileUtil.del(temp);
-            FileUtil.writeUtf8String(json, temp);
-            FileUtils.move(temp.toPath(), configFile.toPath());
+    public static void sync() {
+        save(CONFIG);
+    }
+
+    public static void save(Config config) {
+        synchronized (LocalFiles.class) {
+            Settings.channels(config, new LinkedHashSet<>());
+            format(config);
+            LocalFiles.live().saveConfig(config);
+            if (config != CONFIG) BeanUtil.copyProperties(config, CONFIG);
             LogUtil.loadLogback();
-            log.debug("保存成功 {}", configFile);
-        } catch (Exception e) {
-            log.error("保存失败 {}", configFile);
-            log.error(e.getMessage(), e);
         }
     }
 
-    /**
-     * 备份
-     */
     public static synchronized void backup() {
-        Boolean configBackup = CONFIG.getConfigBackup();
-        if (!configBackup) {
-            return;
-        }
-
-        clearBackup();
-
-        File configDir = getConfigDir();
-        File backupDir = new File(configDir + "/backup");
-
+        if (!Boolean.TRUE.equals(CONFIG.getConfigBackup())) return;
+        File backupDir = new File(getConfigDir(), "backup");
         String date = DateUtil.format(new Date(), DatePattern.NORM_DATE_PATTERN);
-        File backupFile = new File(backupDir + "/" + date + ".zip");
-
-        if (backupFile.exists()) {
-            return;
-        }
-
-        log.info("正在备份设置 {}", backupFile.getName());
-
+        File backupFile = new File(backupDir, date + ".zip");
+        if (backupFile.exists()) return;
         try {
-            @Cleanup
-            OutputStream outputStream = FileUtil.getOutputStream(backupFile);
-            backup(outputStream);
-            log.info("备份设置成功 {}", backupFile.getName());
-        } catch (Exception e) {
-            log.error("备份失败 {}", backupFile.getName());
-            log.error(e.getMessage(), e);
-        }
-    }
-
-    public static synchronized void backup(OutputStream outputStream) {
-        // 清理残余封面
-        ClearService clearService = SpringUtil.getBean(ClearService.class);
-        clearService.clearCover();
-
-        File configDir = getConfigDir();
-        List<File> backupFiles = Stream.of(
-                        "files", "torrents", "database.db",
-                        AniUtil.FILE_NAME, ConfigUtil.FILE_NAME
-                )
-                .map(s -> configDir + "/" + s)
-                .map(File::new)
-                .filter(File::exists)
-                .toList();
-
-        try {
-            ZipUtil.zip(outputStream, StandardCharsets.UTF_8, true, pathname -> {
-                if (pathname.isFile()) {
-                    String name = pathname.getName();
-                    return !name.startsWith(".");
+            Files.createDirectories(backupDir.toPath());
+            var temp = Files.createTempFile(backupDir.toPath(), date, ".part");
+            try {
+                try (OutputStream out = Files.newOutputStream(temp)) {
+                    backup(out);
                 }
-                File[] files = FileUtils.listFiles(pathname);
-                return !ArrayUtil.isEmpty(files);
-            }, backupFiles.toArray(new File[0]));
-        } finally {
-            IoUtil.close(outputStream);
+                Files.move(temp, backupFile.toPath(), StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+            clearBackup();
+        } catch (IOException e) {
+            log.error("备份失败 {}", backupFile.getName(), e);
         }
     }
 
+    public static void backup(OutputStream outputStream) throws IOException {
+        LocalFiles.live().snapshot(outputStream);
+    }
 
     /**
      * 清理备份

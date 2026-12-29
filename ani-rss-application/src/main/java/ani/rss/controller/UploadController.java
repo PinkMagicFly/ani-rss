@@ -1,5 +1,6 @@
 package ani.rss.controller;
 
+import ani.rss.state.LocalFiles;
 import ani.rss.annotation.Auth;
 import ani.rss.entity.Global;
 import ani.rss.entity.web.Result;
@@ -39,8 +40,10 @@ public class UploadController extends BaseController {
         String saveName = s + "." + FileUtil.extName(fileName);
 
         File configDir = ConfigUtil.getConfigDir();
-        FileUtil.mkdir(configDir + "/files/" + s.charAt(0));
-        FileUtil.writeBytes(fileContent, configDir + "/files/" + s.charAt(0) + "/" + saveName);
+        synchronized (LocalFiles.class) {
+            FileUtil.mkdir(configDir + "/files/" + s.charAt(0));
+            FileUtil.writeBytes(fileContent, configDir + "/files/" + s.charAt(0) + "/" + saveName);
+        }
         return new Result<>()
                 .setMessage("上传完成")
                 .setData(s.charAt(0) + "/" + saveName);

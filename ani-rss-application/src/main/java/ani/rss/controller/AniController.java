@@ -1,5 +1,8 @@
 package ani.rss.controller;
 
+import ani.rss.state.Activity;
+import ani.rss.state.LocalFiles;
+import ani.rss.state.SubscriptionRules;
 import ani.rss.annotation.Auth;
 import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.FileUtils;
@@ -58,154 +61,173 @@ public class AniController extends BaseController {
     @Operation(summary = "添加订阅")
     @PostMapping("/addAni")
     public Result<Void> addAni(@RequestBody Ani ani) {
-        ani.setTitle(ani.getTitle().trim())
-                .setUrl(ani.getUrl().trim());
-        AniUtil.verify(ani);
+        synchronized (AniUtil.class) {
+            ani.setTitle(ani.getTitle().trim())
+                    .setUrl(ani.getUrl().trim());
+            AniUtil.verify(ani);
 
-        Optional<Ani> first = AniUtil.ANI_LIST.stream()
-                .filter(it -> it.getId().equals(ani.getId()))
-                .findFirst();
+            if (ani.getUpload() == null) ani.setUpload(ConfigUtil.CONFIG.getUpload());
+            if (ani.getMessage() == null) ani.setMessage(true);
+            SubscriptionRules.initialize(ani);
+            Optional<Ani> first = AniUtil.ANI_LIST.stream()
+                    .filter(it -> it.getId().equals(ani.getId()))
+                    .findFirst();
 
-        if (first.isPresent()) {
-            return Result.error("此订阅已存在");
-        }
-
-        first = AniUtil.ANI_LIST.stream()
-                .filter(it -> it.getTitle().equals(ani.getTitle()) && it.getSeason().equals(ani.getSeason()))
-                .findFirst();
-
-        String title = ani.getTitle();
-        Integer season = ani.getSeason();
-
-        if (first.isPresent()) {
-            Config config = ConfigUtil.CONFIG;
-            Boolean replace = config.getReplace();
-            if (replace) {
-                AniUtil.ANI_LIST.remove(first.get());
-                log.info("自动替换 {} 第{}季", title, season);
-            } else {
-                return Result.error("订阅标题重复");
+            if (first.isPresent()) {
+                return Result.error("此订阅已存在");
             }
-        }
 
-        AniUtil.ANI_LIST.add(ani);
-        AniUtil.sync();
-        RssTask.wakeUp();
-        Boolean enable = ani.getEnable();
-        if (enable) {
-            ThreadUtil.execute(() -> {
-                try {
-                    if (TorrentUtil.login()) {
-                        downloadService.downloadAni(ani);
+            first = AniUtil.ANI_LIST.stream()
+                    .filter(it -> it.getTitle().equals(ani.getTitle()) && it.getSeason().equals(ani.getSeason()))
+                    .findFirst();
+
+            String title = ani.getTitle();
+            Integer season = ani.getSeason();
+
+            List<Ani> next = new ArrayList<>(AniUtil.ANI_LIST);
+            if (first.isPresent()) {
+                Config config = ConfigUtil.CONFIG;
+                Boolean replace = config.getReplace();
+                if (replace) {
+                    SubscriptionRules.preserve(first.get(), ani);
+                    next.remove(first.get());
+                    log.info("自动替换 {} 第{}季", title, season);
+                } else {
+                    return Result.error("订阅标题重复");
+                }
+            }
+
+            next.add(ani);
+            AniUtil.replaceSubscriptions(next);
+            RssTask.wakeUp();
+            Boolean enable = ani.getEnable();
+            if (enable) {
+                Activity.submit(() -> {
+                    try {
+                        if (TorrentUtil.login()) {
+                            downloadService.downloadAni(ani);
+                        }
+                    } catch (Exception e) {
+                        String message = ExceptionUtils.getMessage(e);
+                        log.error("{} 初次下载检查失败 {}", title, message);
+                        log.error(message, e);
                     }
-                } catch (Exception e) {
-                    String message = ExceptionUtils.getMessage(e);
-                    log.error("{} 初次下载检查失败 {}", title, message);
-                    log.error(message, e);
-                }
-            });
-        } else {
-            // 如果未开启订阅则只获取一下集数
-            ThreadUtil.execute(() -> {
-                try {
-                    int currentEpisodeNumber = ItemsUtil.currentEpisodeNumber(ani);
-                    ani.setCurrentEpisodeNumber(currentEpisodeNumber);
-                } catch (Exception e) {
-                    log.error(ExceptionUtils.getMessage(e), e);
-                }
-            });
-        }
-        log.info("添加订阅 {} {} {}", title, ani.getUrl(), ani.getId());
+                });
+            } else {
+                // 如果未开启订阅则只获取一下集数
+                Activity.submit(() -> {
+                    try {
+                        int currentEpisodeNumber = ItemsUtil.currentEpisodeNumber(ani);
+                        ani.setCurrentEpisodeNumber(currentEpisodeNumber);
+                    } catch (Exception e) {
+                        log.error(ExceptionUtils.getMessage(e), e);
+                    }
+                });
+            }
+            log.info("添加订阅 {} {} {}", title, ani.getUrl(), ani.getId());
 
-        return Result.success("添加订阅成功");
+            return Result.success("添加订阅成功");
+        }
     }
 
     @Auth
     @Operation(summary = "修改订阅")
     @PostMapping("/setAni")
     public Result<Void> setAni(@RequestBody Ani ani) {
-        ani.setTitle(ani.getTitle().trim())
-                .setUrl(ani.getUrl().trim());
-        AniUtil.verify(ani);
-        Optional<Ani> first = AniUtil.ANI_LIST.stream()
-                .filter(it -> !it.getId().equals(ani.getId()))
-                .filter(it -> it.getTitle().equals(ani.getTitle()) && it.getSeason().equals(ani.getSeason()))
-                .findFirst();
-        if (first.isPresent()) {
-            return Result.error("订阅标题重复");
-        }
+        synchronized (AniUtil.class) {
+            ani.setTitle(ani.getTitle().trim())
+                    .setUrl(ani.getUrl().trim());
+            AniUtil.verify(ani);
+            Optional<Ani> first = AniUtil.ANI_LIST.stream()
+                    .filter(it -> !it.getId().equals(ani.getId()))
+                    .filter(it -> it.getTitle().equals(ani.getTitle()) && it.getSeason().equals(ani.getSeason()))
+                    .findFirst();
+            if (first.isPresent()) {
+                return Result.error("订阅标题重复");
+            }
 
-        first = AniUtil.ANI_LIST.stream()
-                .filter(it -> it.getId().equals(ani.getId()))
-                .findFirst();
-        if (first.isEmpty()) {
-            return Result.error("修改失败");
-        }
-        HttpServletRequest request = Global.REQUEST.get();
-        String move = request.getParameter("move");
-        if (Boolean.parseBoolean(move)) {
-            Ani get = ObjectUtil.clone(first.get());
-            ThreadUtil.execute(() -> {
-                String downloadPath = downloadService.getDownloadPath(get);
-                String newDownloadPath = downloadService.getDownloadPath(ani);
-                Boolean login = TorrentUtil.login();
-                List<TorrentsInfo> torrentsInfos = new ArrayList<>();
-                if (login) {
-                    torrentsInfos = TorrentUtil.getTorrentsInfos();
-                }
-                if (downloadPath.equals(newDownloadPath)) {
-                    // 位置未发生改变
-                    return;
-                }
-
-                File downloadPathFile = new File(downloadPath);
-
-                for (TorrentsInfo torrentsInfo : torrentsInfos) {
-                    String downloadDir = torrentsInfo.getDownloadDir();
-                    if (!downloadDir.equals(downloadPath)) {
-                        // 旧位置不相同
-                        continue;
-                    }
-                    // 修改保存位置
-                    TorrentUtil.setSavePath(torrentsInfo, newDownloadPath);
-                }
-                if (!downloadPathFile.exists()) {
-                    return;
-                }
-                if (downloadPathFile.isFile()) {
-                    return;
-                }
-                if (!torrentsInfos.isEmpty()) {
-                    ThreadUtil.sleep(3000);
-                }
+            first = AniUtil.ANI_LIST.stream()
+                    .filter(it -> it.getId().equals(ani.getId()))
+                    .findFirst();
+            if (first.isEmpty()) {
+                return Result.error("修改失败");
+            }
+            SubscriptionRules.edit(first.get(), ani);
+            if (ani.getUpload() == null) ani.setUpload(first.get().getUpload());
+            if (ani.getMessage() == null) ani.setMessage(first.get().getMessage());
+            HttpServletRequest request = Global.REQUEST.get();
+            String move = request.getParameter("move");
+            Ani previous = ObjectUtil.clone(first.get());
+            String[] ignoreProperties = {"currentEpisodeNumber", "lastDownloadTime", "lastRssCheckTime", "lastRssScheduleTriggerTime"};
+            synchronized (LocalFiles.class) {
+                BeanUtil.copyProperties(ani, first.get(), ignoreProperties);
                 try {
-                    FileUtil.mkdir(newDownloadPath);
-                    File[] files = FileUtils.listFiles(downloadPath);
-                    for (File oldFile : files) {
-                        log.info("移动文件 {} ==> {}", oldFile, newDownloadPath);
-                        FileUtil.move(oldFile, new File(newDownloadPath), true);
-                    }
-                    FileUtil.del(downloadPath);
-                    clearService.clearParentFile(downloadPath);
-                } catch (Exception e) {
-                    log.error(ExceptionUtils.getMessage(e), e);
+                    AniUtil.sync();
+                } catch (RuntimeException failed) {
+                    BeanUtil.copyProperties(previous, first.get());
+                    throw failed;
                 }
-            });
+                File oldDir = TorrentUtil.torrentDirectory(ConfigUtil.getConfigDir(), previous);
+                File newDir = TorrentUtil.torrentDirectory(ConfigUtil.getConfigDir(), first.get());
+                if (!oldDir.equals(newDir) && oldDir.exists() && !newDir.exists()) {
+                    FileUtil.mkdir(newDir.getParentFile());
+                    FileUtil.move(oldDir, newDir, false);
+                }
+            }
+            if (Boolean.parseBoolean(move)) {
+                Ani get = previous;
+                Activity.submit(() -> {
+                    String downloadPath = downloadService.getDownloadPath(get);
+                    String newDownloadPath = downloadService.getDownloadPath(ani);
+                    Boolean login = TorrentUtil.login();
+                    List<TorrentsInfo> torrentsInfos = new ArrayList<>();
+                    if (login) {
+                        torrentsInfos = TorrentUtil.getTorrentsInfos();
+                    }
+                    if (downloadPath.equals(newDownloadPath)) {
+                        // 位置未发生改变
+                        return;
+                    }
+
+                    File downloadPathFile = new File(downloadPath);
+
+                    for (TorrentsInfo torrentsInfo : torrentsInfos) {
+                        String downloadDir = torrentsInfo.getDownloadDir();
+                        if (!downloadDir.equals(downloadPath)) {
+                            // 旧位置不相同
+                            continue;
+                        }
+                        // 修改保存位置
+                        TorrentUtil.setSavePath(torrentsInfo, newDownloadPath);
+                    }
+                    if (!downloadPathFile.exists()) {
+                        return;
+                    }
+                    if (downloadPathFile.isFile()) {
+                        return;
+                    }
+                    if (!torrentsInfos.isEmpty()) {
+                        ThreadUtil.sleep(3000);
+                    }
+                    try {
+                        FileUtil.mkdir(newDownloadPath);
+                        File[] files = FileUtils.listFiles(downloadPath);
+                        for (File oldFile : files) {
+                            log.info("移动文件 {} ==> {}", oldFile, newDownloadPath);
+                            FileUtil.move(oldFile, new File(newDownloadPath), true);
+                        }
+                        FileUtil.del(downloadPath);
+                        clearService.clearParentFile(downloadPath);
+                    } catch (Exception e) {
+                        log.error(ExceptionUtils.getMessage(e), e);
+                    }
+                });
+            }
+            RssTask.wakeUp();
+
+            log.info("修改订阅 {} {} {}", ani.getTitle(), ani.getUrl(), ani.getId());
+            return Result.success("修改成功");
         }
-        File torrentDir = TorrentUtil.getTorrentDir(first.get());
-
-        String[] ignoreProperties = new String[]{"currentEpisodeNumber", "lastDownloadTime", "lastRssCheckTime", "lastRssScheduleTriggerTime"};
-        BeanUtil.copyProperties(ani, first.get(), ignoreProperties);
-
-        File newTorrentDir = TorrentUtil.getTorrentDir(first.get());
-        if (!torrentDir.toString().equals(newTorrentDir.toString())) {
-            FileUtil.move(torrentDir, newTorrentDir.getParentFile(), true);
-        }
-        AniUtil.sync();
-        RssTask.wakeUp();
-
-        log.info("修改订阅 {} {} {}", ani.getTitle(), ani.getUrl(), ani.getId());
-        return Result.success("修改成功");
     }
 
     @Auth
@@ -213,60 +235,62 @@ public class AniController extends BaseController {
     @PostMapping("/deleteAni")
     public Result<Void> deleteAni(@RequestBody List<String> ids,
                                   @RequestParam("deleteFiles") Boolean deleteFiles) {
-        Assert.notEmpty(ids, "未选择订阅");
-        List<Ani> anis = AniUtil.ANI_LIST.stream()
-                .filter(it -> ids.contains(it.getId()))
-                .toList();
-        if (anis.isEmpty()) {
-            return Result.error("删除失败");
-        }
-        for (Ani ani : anis) {
-            AniUtil.ANI_LIST.remove(ani);
-        }
-
-        AniUtil.sync();
-        RssTask.wakeUp();
-        ThreadUtil.execute(() -> {
-            for (Ani ani : anis) {
-                File torrentDir = TorrentUtil.getTorrentDir(ani);
-                FileUtil.del(torrentDir);
-                clearService.clearParentFile(torrentDir);
-                log.info("删除订阅 {} {} {}", ani.getTitle(), ani.getUrl(), ani.getId());
-            }
-            if (!deleteFiles) {
-                // 不删除本地文件
-                return;
-            }
-
-            List<File> files = anis
-                    .stream()
-                    .map(ani -> downloadService.getDownloadPath(ani))
-                    .map(File::new)
+        synchronized (AniUtil.class) {
+            Assert.notEmpty(ids, "未选择订阅");
+            List<Ani> anis = AniUtil.ANI_LIST.stream()
+                    .filter(it -> ids.contains(it.getId()))
                     .toList();
-
-            Boolean login = TorrentUtil.login();
-            List<TorrentsInfo> torrentsInfos = new ArrayList<>();
-            if (login) {
-                torrentsInfos = TorrentUtil.getTorrentsInfos();
+            if (anis.isEmpty()) {
+                return Result.error("删除失败");
             }
-            for (File file : files) {
-                String path = FileUtils.getAbsolutePath(file);
-                for (TorrentsInfo torrentsInfo : torrentsInfos) {
-                    String downloadDir = torrentsInfo.getDownloadDir();
-                    if (downloadDir.equals(path)) {
-                        TorrentUtil.delete(torrentsInfo, true, true);
+            List<Ani> next = new ArrayList<>(AniUtil.ANI_LIST);
+            next.removeAll(anis);
+            AniUtil.replaceSubscriptions(next);
+            RssTask.wakeUp();
+            Activity.submit(() -> {
+                for (Ani ani : anis) {
+                    synchronized (LocalFiles.class) {
+                        File torrentDir = TorrentUtil.getTorrentDir(ani);
+                        FileUtil.del(torrentDir);
+                        clearService.clearParentFile(torrentDir);
                     }
+                    log.info("删除订阅 {} {} {}", ani.getTitle(), ani.getUrl(), ani.getId());
                 }
-                if (!file.exists()) {
-                    continue;
+                if (!deleteFiles) {
+                    // 不删除本地文件
+                    return;
                 }
-                ThreadUtil.sleep(3000);
-                log.info("删除 {}", file);
-                FileUtil.del(file);
-                clearService.clearParentFile(file);
-            }
-        });
-        return Result.success("删除订阅成功");
+
+                List<File> files = anis
+                        .stream()
+                        .map(ani -> downloadService.getDownloadPath(ani))
+                        .map(File::new)
+                        .toList();
+
+                Boolean login = TorrentUtil.login();
+                List<TorrentsInfo> torrentsInfos = new ArrayList<>();
+                if (login) {
+                    torrentsInfos = TorrentUtil.getTorrentsInfos();
+                }
+                for (File file : files) {
+                    String path = FileUtils.getAbsolutePath(file);
+                    for (TorrentsInfo torrentsInfo : torrentsInfos) {
+                        String downloadDir = torrentsInfo.getDownloadDir();
+                        if (downloadDir.equals(path)) {
+                            TorrentUtil.delete(torrentsInfo, true, true);
+                        }
+                    }
+                    if (!file.exists()) {
+                        continue;
+                    }
+                    ThreadUtil.sleep(3000);
+                    log.info("删除 {}", file);
+                    FileUtil.del(file);
+                    clearService.clearParentFile(file);
+                }
+            });
+            return Result.success("删除订阅成功");
+        }
     }
 
     @Auth
@@ -328,7 +352,7 @@ public class AniController extends BaseController {
     @PostMapping("/updateTotalEpisodeNumber")
     public Result<Void> updateTotalEpisodeNumber(@RequestParam("force") Boolean force, @RequestBody List<String> ids) {
         Assert.notEmpty(ids, "未选择订阅");
-        ThreadUtil.execute(() -> {
+        Activity.submit(() -> {
             log.info("开始手动更新总集数");
             int count = 0;
             for (Ani ani : AniUtil.ANI_LIST) {
@@ -376,7 +400,7 @@ public class AniController extends BaseController {
     public Result<Void> refreshAll() {
         // 未传Body, 刷新所有订阅
         RssTask.sync();
-        ThreadUtil.execute(() -> RssTask.download(new AtomicBoolean(true), true));
+        Activity.submit(() -> RssTask.download(new AtomicBoolean(true), true));
         return Result.success("已开始刷新RSS");
     }
 
@@ -397,7 +421,7 @@ public class AniController extends BaseController {
             DOWNLOAD.set(true);
         }
         Ani downloadAni = first.get();
-        ThreadUtil.execute(() -> {
+        Activity.submit(() -> {
             try {
                 if (TorrentUtil.login()) {
                     downloadService.downloadAni(downloadAni);
@@ -492,47 +516,58 @@ public class AniController extends BaseController {
     @Operation(summary = "导入订阅")
     @PostMapping("/importAni")
     public Result<Void> importAni(@RequestBody ImportAniDataDTO dto) {
-        List<Ani> aniList = dto.getAniList();
-        if (aniList.isEmpty()) {
-            return Result.error("导入列表为空");
-        }
+        synchronized (AniUtil.class) {
+            List<Ani> aniList = dto.getAniList();
+            if (aniList.isEmpty()) {
+                return Result.error("导入列表为空");
+            }
 
-        ImportAniDataDTO.Conflict conflict = dto.getConflict();
+            ImportAniDataDTO.Conflict conflict = dto.getConflict();
 
-        for (Ani ani : aniList) {
-            AniUtil.verify(ani);
+            List<Ani> next = new ArrayList<>(AniUtil.ANI_LIST);
+            for (Ani ani : aniList) {
+                AniUtil.verify(ani);
 
-            String title = ani.getTitle();
-            int season = ani.getSeason();
-            Optional<Ani> first = AniUtil.ANI_LIST.stream()
-                    .filter(it -> it.getTitle().equals(title) && it.getSeason() == season)
-                    .findFirst();
+                String title = ani.getTitle();
+                int season = ani.getSeason();
+                Optional<Ani> first = next.stream()
+                        .filter(it -> it.getTitle().equals(title) && it.getSeason() == season)
+                        .findFirst();
 
-            if (first.isEmpty()) {
+                if (first.isEmpty()) {
+                    String image = ani.getImage();
+                    String cover = AniUtil.saveJpg(image);
+                    ani.setCover(cover)
+                            .setId(UUID.fastUUID().toString());
+                    if (ani.getUpload() == null) ani.setUpload(ConfigUtil.CONFIG.getUpload());
+                    if (ani.getMessage() == null) ani.setMessage(true);
+                    SubscriptionRules.initialize(ani);
+                    next.add(ani);
+                    continue;
+                }
+
+                if (conflict == ImportAniDataDTO.Conflict.SKIP) {
+                    log.info("存在冲突，已跳过 {} 第{}季", title, season);
+                    continue;
+                }
+
+                log.info("存在冲突，已替换 {} 第{}季", title, season);
                 String image = ani.getImage();
                 String cover = AniUtil.saveJpg(image);
-                ani.setCover(cover)
-                        .setId(UUID.fastUUID().toString());
-                AniUtil.ANI_LIST.add(ani);
-                continue;
+                ani.setCover(cover);
+
+                SubscriptionRules.preserve(first.get(), ani);
+                if (ani.getUpload() == null) ani.setUpload(first.get().getUpload());
+                if (ani.getMessage() == null) ani.setMessage(first.get().getMessage());
+                String[] ignoreProperties = new String[]{"id", "currentEpisodeNumber", "lastDownloadTime", "lastRssCheckTime", "lastRssScheduleTriggerTime"};
+                Ani updated = ObjectUtil.clone(first.get());
+                BeanUtil.copyProperties(ani, updated, ignoreProperties);
+                next.set(next.indexOf(first.get()), updated);
             }
 
-            if (conflict == ImportAniDataDTO.Conflict.SKIP) {
-                log.info("存在冲突，已跳过 {} 第{}季", title, season);
-                continue;
-            }
-
-            log.info("存在冲突，已替换 {} 第{}季", title, season);
-            String image = ani.getImage();
-            String cover = AniUtil.saveJpg(image);
-            ani.setCover(cover);
-
-            String[] ignoreProperties = new String[]{"id", "currentEpisodeNumber", "lastDownloadTime", "lastRssCheckTime", "lastRssScheduleTriggerTime"};
-            BeanUtil.copyProperties(ani, first.get(), ignoreProperties);
+            AniUtil.replaceSubscriptions(next);
+            return Result.success("导入成功");
         }
-
-        AniUtil.sync();
-        return Result.success("导入成功");
     }
 
     @Auth

@@ -1,6 +1,7 @@
 package ani.rss.config;
 
 import ani.rss.entity.Global;
+import ani.rss.state.Activity;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import jakarta.servlet.*;
@@ -44,6 +45,8 @@ public class WebFilter implements Filter {
             }
         }
 
+        boolean guarded = !uri.equalsIgnoreCase(request.getContextPath() + "/api/importConfig");
+        if (guarded) Activity.enter();
         Global.REQUEST.set(request);
         Global.RESPONSE.set(response);
         try {
@@ -51,6 +54,7 @@ public class WebFilter implements Filter {
         } finally {
             Global.REQUEST.remove();
             Global.RESPONSE.remove();
+            if (guarded) Activity.leave();
         }
     }
 }

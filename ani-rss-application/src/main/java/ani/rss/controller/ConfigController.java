@@ -17,7 +17,8 @@ import ani.rss.service.ClearService;
 import ani.rss.service.TaskService;
 import ani.rss.util.basic.HttpReq;
 import ani.rss.util.other.AfdianUtil;
-import ani.rss.util.other.AniUtil;
+import ani.rss.state.LocalFiles;
+import ani.rss.state.Activity;
 import ani.rss.util.other.ConfigUtil;
 import ani.rss.util.other.TorrentUtil;
 import cn.hutool.core.bean.BeanUtil;
@@ -47,7 +48,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 @Slf4j
@@ -93,7 +93,11 @@ public class ConfigController extends BaseController {
     @Operation(summary = "修改设置")
     @PostMapping("/setConfig")
     public Result<Void> setConfig(@RequestBody Config newConfig) {
-        Config config = ConfigUtil.CONFIG;
+        Config config = ObjectUtil.clone(ConfigUtil.CONFIG);
+        if (!Objects.equals(config.getBatchId(), newConfig.getBatchId())
+                || !Objects.equals(config.getSchemaVersion(), newConfig.getSchemaVersion())) {
+            return Result.error("配置批次已变更，请刷新后重试");
+        }
         Login login = config.getLogin();
         String username = login.getUsername();
         String password = login.getPassword();
@@ -134,7 +138,7 @@ public class ConfigController extends BaseController {
             }
         }
 
-        ConfigUtil.sync();
+        ConfigUtil.save(config);
         Integer newRenameSleepSeconds = config.getRenameSleepSeconds();
         Integer newSleep = config.getRssSleepMinutes();
 
@@ -160,14 +164,16 @@ public class ConfigController extends BaseController {
         File configDir = ConfigUtil.getConfigDir();
         String configDirStr = FileUtils.getAbsolutePath(configDir);
 
-        Long size = clearService.clearCover();
+        synchronized (LocalFiles.class) {
+            Long size = clearService.clearCover();
 
-        // 清理 mikan 预览封面
-        FileUtil.del(configDirStr + "/img");
+            // 清理 mikan 预览封面
+            FileUtil.del(configDirStr + "/img");
 
-        String mb = NumberUtil.decimalFormat("0.00", size / 1024.0 / 1024.0);
+            String mb = NumberUtil.decimalFormat("0.00", size / 1024.0 / 1024.0);
 
-        return Result.success("清理完成, 共清理{}MB", mb);
+            return Result.success("清理完成, 共清理{}MB", mb);
+        }
     }
 
     @Auth
@@ -288,21 +294,17 @@ public class ConfigController extends BaseController {
         String extName = FileUtil.extName(originalFilename);
         Assert.isTrue("zip".equals(extName), "导入格式异常");
 
-        File configDir = ConfigUtil.getConfigDir();
-
-        // 删除旧的种子记录
-        FileUtil.del(configDir + "/torrents");
-
-        @Cleanup
-        InputStream inputStream = file.getInputStream();
-
-        ZipUtil.unzip(inputStream, configDir, StandardCharsets.UTF_8);
-
-        // 重新加载设置
-        ConfigUtil.load();
-        AniUtil.load();
-        taskService.restart();
-
-        return Result.success("导入成功");
+        try (InputStream input = file.getInputStream()) {
+            String report = LocalFiles.live().restore(input, new Activity(taskService));
+            return Result.success("导入成功，" + report);
+        } catch (Exception e) {
+            log.error("导入失败 {}", e.getClass().getSimpleName());
+            String message = Objects.toString(e.getMessage(), "");
+            if (message.contains("schemaVersion 不支持") || message.startsWith("state.db 版本不支持")
+                    || message.endsWith("有多条启用配置，请先解决冲突")) {
+                return Result.error("导入失败，" + message);
+            }
+            return Result.error("导入失败，请检查 ZIP 清单、配置版本、渠道冲突和数据库完整性");
+        }
     }
 }

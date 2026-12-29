@@ -63,7 +63,7 @@ public class ItemsUtil {
                 });
         String subgroup = StrUtil.blankToDefault(rss.getLabel(), "未知字幕组");
         Ani clone = ObjUtil.clone(ani);
-        clone.setOffset(rss.getOffset());
+        clone.setOffset(rss.getOffset()).setSourceId(rss.getSourceId());
         if (Objects.nonNull(rss.getRssDownloadRuleName())) {
             clone.setRssDownloadRuleName(rss.getRssDownloadRuleName());
         }

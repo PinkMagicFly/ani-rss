@@ -1,5 +1,8 @@
 package ani.rss.service;
 
+import ani.rss.state.Activity;
+import ani.rss.state.DownloadJournal;
+import ani.rss.state.StateStore;
 import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.FileUtils;
 import ani.rss.commons.GsonStatic;
@@ -22,7 +25,6 @@ import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.extra.spring.SpringUtil;
 import cn.hutool.json.JSONUtil;
-import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import lombok.Synchronized;
 import lombok.extern.slf4j.Slf4j;
@@ -30,6 +32,10 @@ import org.springframework.stereotype.Service;
 import wushuo.tmdb.api.entity.Tmdb;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -62,11 +68,6 @@ public class DownloadService {
     private record CompletedNotificationContext(TorrentsInfo torrentsInfo, Ani ani, String text) {
     }
 
-    @PostConstruct
-    public void restorePausedSeedingTorrentsOnStartup() {
-        UPLOAD_PAUSE_GATE.resumeIfIdle();
-    }
-
     public void pauseSeedingIfUploadActive(TorrentsInfo torrentsInfo) {
         UPLOAD_PAUSE_GATE.pauseIfNeeded(torrentsInfo);
     }
@@ -79,11 +80,9 @@ public class DownloadService {
     @Synchronized("LOCK")
     public DownloadAniResult downloadAni(Ani ani) {
         Config config = ConfigUtil.CONFIG;
-        Boolean autoDisabled = config.getAutoDisabled();
+        if (!"qBittorrent".equals(config.getDownloadToolType())) return new DownloadAniResult(0, 0);
 
         String title = ani.getTitle();
-        Integer season = ani.getSeason();
-
         List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
 
         long count = torrentsInfos
@@ -163,22 +162,8 @@ public class DownloadService {
             AniUtil.sync();
         }
 
-        DownloadAniResult result = new DownloadAniResult(checkedItems.size(), addedCount);
-
-        if (!autoDisabled) {
-            return result;
-        }
-        Integer totalEpisodeNumber = ani.getTotalEpisodeNumber();
-        if (totalEpisodeNumber < 1) {
-            return result;
-        }
-        if (ItemsUtil.episodeMarkersCompleted(ani)) {
-            log.info("{} 第 {} 季 共 {} 集 已全部下载完成, 自动停止订阅", title, season, totalEpisodeNumber);
-            NotificationUtil.send(config, ani, StrFormatter.format("{} 订阅已完结", title), NotificationStatusEnum.COMPLETED);
-            ani.setEnable(false);
-            AniUtil.sync();
-        }
-        return result;
+        // Legacy markers are evidence only. Completion requires per-episode verification.
+        return new DownloadAniResult(checkedItems.size(), addedCount);
     }
 
     private record SourceDownloadResult(long count, int addedCount, boolean sync) {
@@ -193,7 +178,6 @@ public class DownloadService {
         Integer downloadCount = config.getDownloadCount();
         Integer delayedDownload = config.getDelayedDownload();
         Boolean downloadNew = ani.getDownloadNew();
-        List<Double> notDownload = ani.getNotDownload();
 
         ItemsUtil.procrastinating(ani, items);
 
@@ -207,13 +191,11 @@ public class DownloadService {
             String hash = FileUtil.mainName(torrentFile)
                     .trim().toLowerCase();
 
-            Double episode = item.getEpisode();
-
             if (TorrentUtil.exists(ani, item)) {
                 continue;
             }
 
-            if (notDownload.contains(episode)) {
+            if (DownloadJournal.blocked(ani, item)) {
                 log.debug("已被禁止下载: {}", reName);
                 continue;
             }
@@ -447,38 +429,33 @@ public class DownloadService {
         if (!master) {
             text = StrFormatter.format("(备用RSS) {}", text);
         }
-        NotificationUtil.send(ConfigUtil.CONFIG, ani, text, NotificationStatusEnum.DOWNLOAD_START);
-
-        Config config = ConfigUtil.CONFIG;
-
-        boolean added = false;
-        Integer downloadRetry = config.getDownloadRetry();
-        for (int i = 1; i <= downloadRetry; i++) {
-            try {
-                if (TorrentUtil.DOWNLOAD.download(ani, item, savePath, torrentFile, ova)) {
-                    added = true;
-                    break;
-                }
-            } catch (Exception e) {
-                String message = ExceptionUtils.getMessage(e);
-                log.error(message, e);
+        StateStore store = DownloadJournal.store();
+        StateStore.Claim claim = null;
+        try {
+            Optional<StateStore.Claim> acquired = DownloadJournal.begin(store, ani, item, savePath);
+            if (acquired.isEmpty()) return false;
+            claim = acquired.get();
+            if (!store.intent(claim, System.currentTimeMillis())) return false;
+            if (!TorrentUtil.DOWNLOAD.download(ani, item, savePath, torrentFile, ova)) {
+                store.uncertain(claim, "QB_UNCONFIRMED");
+                return false;
             }
-            log.error("{} 下载失败将进行重试, 当前重试次数为{}次", name, i);
+            if (!store.accepted(claim, item.getInfoHash(), System.currentTimeMillis())) return false;
+        } catch (Exception e) {
+            // Do not delete the evidence or blindly retry a request that may have reached qB.
+            if (claim != null) {
+                try {
+                    store.uncertain(claim, "QB_UNCONFIRMED");
+                } catch (SQLException ignored) {
+                    // An expired INTENT also recovers to UNKNOWN.
+                }
+            }
+            log.warn("下载未提交或接单待核对 {}", e.getClass().getSimpleName());
+            return false;
         }
-
-        if (added) {
-            ThreadUtil.execAsync(() -> eagerStartAddedTorrent(torrentFile, name));
-            return true;
-        }
-
-        // 删除下载失败的种子, 下次轮询仍会重试
-        FileUtil.del(torrentFile);
-
-        log.error("{} 添加失败，疑似为坏种", name);
-        NotificationUtil.send(ConfigUtil.CONFIG, ani,
-                StrFormatter.format("{} 添加失败，疑似为坏种", name),
-                NotificationStatusEnum.ERROR);
-        return false;
+        NotificationUtil.send(ConfigUtil.CONFIG, ani, text, NotificationStatusEnum.DOWNLOAD_START);
+        Activity.submit(() -> eagerStartAddedTorrent(torrentFile, name));
+        return true;
     }
 
     private void eagerStartAddedTorrent(File torrentFile, String name) {
@@ -537,7 +514,15 @@ public class DownloadService {
         }
 
         List<String> tags = torrentsInfo.getTags();
-        if (!force && tags.contains(TorrentsTags.DOWNLOAD_COMPLETE.getValue())) {
+        try {
+            StateStore store = DownloadJournal.store();
+            if (tags.contains(TorrentsTags.DOWNLOAD_COMPLETE.getValue())) {
+                store.observeTag(torrentsInfo.getHash(), TorrentsTags.DOWNLOAD_COMPLETE.getValue());
+                if (!force) return;
+            }
+            if (store.acceptedDownload(torrentsInfo.getHash(), null).isEmpty()) return;
+        } catch (SQLException e) {
+            log.warn("无法确认本地接单记录，跳过通知");
             return;
         }
 
@@ -553,7 +538,7 @@ public class DownloadService {
             return;
         }
 
-        COMPLETED_TORRENT_EXECUTOR.execute(() -> handleCompletedTorrent(torrentsInfo));
+        Activity.submit(COMPLETED_TORRENT_EXECUTOR, () -> handleCompletedTorrent(torrentsInfo));
     }
 
     private void handleCompletedTorrent(TorrentsInfo torrentsInfo) {
@@ -581,10 +566,7 @@ public class DownloadService {
         }
 
         Ani ani = ObjectUtil.clone(aniOpt.get());
-        Ani aniRef = findAniRefById(ani.getId()).orElse(null);
-        if (Objects.nonNull(aniRef)) {
-            trackLocalFiles(aniRef, torrentsInfo);
-        }
+        if (!trackLocalFiles(ani, torrentsInfo)) return Optional.empty();
 
         // 根据标签反向判断出字幕组
         String subgroup = ani.getSubgroup();
@@ -611,7 +593,7 @@ public class DownloadService {
 
     private void queueUploadNotification(CompletedNotificationContext context) {
         UPLOAD_PAUSE_GATE.enqueue();
-        UPLOAD_NOTIFICATION_EXECUTOR.execute(() -> notification(context));
+        Activity.submit(UPLOAD_NOTIFICATION_EXECUTOR, () -> notification(context));
     }
 
     private void notification(CompletedNotificationContext context) {
@@ -631,24 +613,8 @@ public class DownloadService {
             return;
         }
 
-        String title = ani.getTitle();
-
-        try {
-            AniUtil.completed(ani);
-        } catch (Exception e) {
-            log.error("番剧完结迁移失败 {}", title);
-            log.error(e.getMessage(), e);
-        }
-
-        if (Boolean.TRUE.equals(ConfigUtil.CONFIG.getDeleteStandbyRSSOnly())) {
-            releaseCompletedNotificationHash(torrentsInfo);
-            return;
-        }
-        try {
-            TorrentUtil.delete(torrentsInfo);
-        } finally {
-            releaseCompletedNotificationHash(torrentsInfo);
-        }
+        // A notification result alone never authorizes moving or deleting files.
+        releaseCompletedNotificationHash(torrentsInfo);
     }
 
     private void releaseCompletedNotificationHash(TorrentsInfo torrentsInfo) {
@@ -705,13 +671,6 @@ public class DownloadService {
             if (TorrentUtil.pause(torrentsInfo)) {
                 log.info("上传期间暂停 qBittorrent 做种 {}", torrentsInfo.getName());
             }
-        }
-
-        public void resumeIfIdle() {
-            if (pendingUploadCount.get() > 0) {
-                return;
-            }
-            resumePausedSeedingTorrents();
         }
 
         private void pauseCompletedSeedingTorrents() {
@@ -1085,52 +1044,32 @@ public class DownloadService {
                 .findFirst();
     }
 
-    public void trackLocalFiles(Ani ani, TorrentsInfo torrentsInfo) {
-        List<String> names = Optional.ofNullable(torrentsInfo.getFiles())
-                .map(files -> files.get())
-                .orElse(List.of());
-        if (names.isEmpty()) {
-            return;
-        }
-
-        String downloadDir = torrentsInfo.getDownloadDir();
-        long now = System.currentTimeMillis();
-        List<LocalFileRecord> records = Optional.ofNullable(ani.getAutoDeleteLocalFileRecords())
-                .orElseGet(ArrayList::new);
-        ani.setAutoDeleteLocalFileRecords(records);
-
-        boolean changed = false;
-
-        for (String name : names) {
-            if (StrUtil.isBlank(name)) {
-                continue;
+    private boolean trackLocalFiles(Ani ani, TorrentsInfo info) {
+        StateStore store = DownloadJournal.store();
+        try {
+            OptionalLong download = store.acceptedDownload(info.getHash(), ani.getId());
+            if (download.isEmpty()) return false;
+            Path base = Path.of(info.getDownloadDir()).toRealPath();
+            List<String> names = Optional.ofNullable(info.getFiles()).map(files -> files.get()).orElse(List.of());
+            boolean recorded = false;
+            for (String name : names) {
+                if (StrUtil.isBlank(name)) continue;
+                String ext = FileUtil.extName(name);
+                String role = FileUtils.isVideoFormat(ext) ? "VIDEO" : FileUtils.isSubtitleFormat(ext) ? "SUBTITLE" : null;
+                if (role == null) continue;
+                Path path = base.resolve(name).normalize();
+                if (!path.startsWith(base) || !path.toRealPath().equals(path)) return false;
+                BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+                if (!attrs.isRegularFile() || attrs.size() == 0) return false;
+                String identity = path + "|" + attrs.fileKey() + "|" + attrs.lastModifiedTime();
+                store.registerFile(download.getAsLong(), role, base.relativize(path).toString().replace(File.separatorChar, '/'),
+                        attrs.size(), identity, null, path.toString());
+                recorded = true;
             }
-            String extName = FileUtil.extName(name);
-            if (!FileUtils.isVideoFormat(extName) && !FileUtils.isSubtitleFormat(extName)) {
-                continue;
-            }
-
-            String path = FileUtils.getAbsolutePath(downloadDir + "/" + name);
-            LocalFileRecord record = records.stream()
-                    .filter(it -> Objects.equals(it.getPath(), path))
-                    .findFirst()
-                    .orElse(null);
-            if (Objects.isNull(record)) {
-                records.add(new LocalFileRecord()
-                        .setPath(path)
-                        .setTrackedAt(now));
-                changed = true;
-                continue;
-            }
-            if (!Objects.equals(record.getTrackedAt(), now)) {
-                record.setTrackedAt(now);
-                changed = true;
-            }
-        }
-
-        if (changed) {
-            AniUtil.sync();
+            return recorded;
+        } catch (Exception e) {
+            log.warn("文件身份无法核对，保留本地文件 {}", e.getClass().getSimpleName());
+            return false;
         }
     }
-
 }

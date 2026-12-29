@@ -4,13 +4,11 @@ import ani.rss.commons.FileUtils;
 import ani.rss.commons.GsonStatic;
 import ani.rss.entity.*;
 import ani.rss.service.ClearService;
+import ani.rss.state.LocalFiles;
+import ani.rss.state.Settings;
 import ani.rss.service.DownloadService;
 import ani.rss.util.basic.HttpReq;
-import cn.hutool.core.bean.BeanUtil;
-import cn.hutool.core.bean.copier.CopyOptions;
-import cn.hutool.core.date.DatePattern;
 import cn.hutool.core.date.DateTime;
-import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.io.resource.ResourceUtil;
 import cn.hutool.core.lang.Assert;
@@ -56,62 +54,25 @@ public class AniUtil {
      * 加载订阅
      */
     public static void load() {
-        File configFile = getAniFile();
-
-        if (!configFile.exists()) {
-            FileUtil.writeUtf8String(GsonStatic.toJson(ANI_LIST), configFile);
+        try {
+            LocalFiles.live().startup();
+            Settings.Batch batch = Settings.load(ConfigUtil.getConfigDir().toPath(), new LinkedHashSet<>());
+            ConfigUtil.CONFIG.setBatchId(batch.config().getBatchId()).setSchemaVersion(batch.config().getSchemaVersion());
+            ANI_LIST.clear();
+            ANI_LIST.addAll(batch.subscriptions());
+        } catch (Exception e) {
+            throw new IllegalStateException("加载订阅失败", e);
         }
-        String s = FileUtil.readUtf8String(configFile);
-        List<Ani> anis = GsonStatic.fromJsonList(s, Ani.class);
-
-        CopyOptions copyOptions = CopyOptions
-                .create()
-                .setIgnoreNullValue(true)
-                .setOverride(false);
-
-        ANI_LIST.clear();
-        for (Ani ani : anis) {
-            Date releaseDate = ani.getReleaseDate();
-            if (Objects.isNull(releaseDate)) {
-                releaseDate = new Date();
-                try {
-                    Integer year = ani.getYear();
-                    Integer month = ani.getMonth();
-                    Integer date = ani.getDate();
-                    String format = StrUtil.format("{}-{}-{}", year, month, date);
-                    releaseDate = DateUtil.parse(format, DatePattern.NORM_DATE_PATTERN);
-                } catch (Exception ignored) {
-                }
-                ani.setReleaseDate(releaseDate);
-            }
-
-            String image = ani.getImage();
-            saveJpg(image);
-
-            Ani newAni = AniUtil.createAni();
-            BeanUtil.copyProperties(newAni, ani, copyOptions);
-            ANI_LIST.add(ani);
-        }
-        log.debug("加载订阅 共{}项", ANI_LIST.size());
     }
 
-    /**
-     * 将订阅配置保存到磁盘
-     */
     public static synchronized void sync() {
-        File configFile = getAniFile();
-        log.debug("保存订阅 {}", configFile);
-        try {
-            String json = GsonStatic.toJson(ANI_LIST);
-            File temp = new File(configFile + ".temp");
-            FileUtil.del(temp);
-            FileUtil.writeUtf8String(json, temp);
-            FileUtils.move(temp.toPath(), configFile.toPath());
-            log.debug("保存成功 {}", configFile);
-        } catch (Exception e) {
-            log.error("保存失败 {}", configFile);
-            log.error(e.getMessage(), e);
-        }
+        LocalFiles.live().saveSubscriptions(ConfigUtil.CONFIG.getBatchId(), ANI_LIST);
+    }
+
+    public static synchronized void replaceSubscriptions(List<Ani> next) {
+        LocalFiles.live().saveSubscriptions(ConfigUtil.CONFIG.getBatchId(), next);
+        ANI_LIST.clear();
+        ANI_LIST.addAll(next);
     }
 
     /**
@@ -226,33 +187,35 @@ public class AniUtil {
      * @return
      */
     public static String saveJpg(String coverUrl, Boolean isOverride) {
-        File configDir = ConfigUtil.getConfigDir();
-        FileUtil.mkdir(configDir + "/files/");
+        synchronized (LocalFiles.class) {
+            File configDir = ConfigUtil.getConfigDir();
+            FileUtil.mkdir(configDir + "/files/");
 
-        // 默认空图片
-        String cover = "cover.png";
-        if (!FileUtil.exist(configDir + "/files/" + cover)) {
-            byte[] bytes = ResourceUtil.readBytes("image/cover.png");
-            FileUtil.writeBytes(bytes, configDir + "/files/" + cover);
-        }
-        if (StrUtil.isBlank(coverUrl)) {
-            return cover;
-        }
-        String filename = SecureUtil.md5(coverUrl);
-        filename = filename.charAt(0) + "/" + filename + "." + FileUtil.extName(URLUtil.getPath(coverUrl));
-        FileUtil.mkdir(configDir + "/files/" + filename.charAt(0));
-        File file = new File(configDir + "/files/" + filename);
-        if (file.exists() && !isOverride) {
-            return filename;
-        }
-        FileUtil.del(file);
-        try {
-            HttpReq.get(coverUrl)
-                    .then(res -> FileUtil.writeFromStream(res.bodyStream(), file));
-            return filename;
-        } catch (Exception e) {
-            log.error(e.getMessage(), e);
-            return cover;
+            // 默认空图片
+            String cover = "cover.png";
+            if (!FileUtil.exist(configDir + "/files/" + cover)) {
+                byte[] bytes = ResourceUtil.readBytes("image/cover.png");
+                FileUtil.writeBytes(bytes, configDir + "/files/" + cover);
+            }
+            if (StrUtil.isBlank(coverUrl)) {
+                return cover;
+            }
+            String filename = SecureUtil.md5(coverUrl);
+            filename = filename.charAt(0) + "/" + filename + "." + FileUtil.extName(URLUtil.getPath(coverUrl));
+            FileUtil.mkdir(configDir + "/files/" + filename.charAt(0));
+            File file = new File(configDir + "/files/" + filename);
+            if (file.exists() && !isOverride) {
+                return filename;
+            }
+            FileUtil.del(file);
+            try {
+                HttpReq.get(coverUrl)
+                        .then(res -> FileUtil.writeFromStream(res.bodyStream(), file));
+                return filename;
+            } catch (Exception e) {
+                log.error(e.getMessage(), e);
+                return cover;
+            }
         }
     }
 
@@ -438,8 +401,11 @@ public class AniUtil {
     }
 
     public static Ani createAni() {
+        return createAni(ConfigUtil.CONFIG);
+    }
+
+    public static Ani createAni(Config config) {
         Ani newAni = new Ani();
-        Config config = ConfigUtil.CONFIG;
         return newAni
                 .setId(UUID.randomUUID().toString())
                 .setMikanTitle("")
@@ -477,6 +443,8 @@ public class AniUtil {
                 .setOmit(true)
                 .setDownloadNew(false)
                 .setNotDownload(new ArrayList<>())
+                .setRuleRevision(0L)
+                .setTorrentBans(new ArrayList<>())
                 .setTmdb(
                         new Tmdb()
                                 .setId("")
