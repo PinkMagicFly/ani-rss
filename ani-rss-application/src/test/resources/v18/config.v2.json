@@ -1,0 +1,16 @@
+{
+  "downloadToolType": "qBittorrent",
+  "downloadToolHost": "http://fixture.invalid",
+  "downloadPathTemplate": "downloads/${title}/Season ${season}",
+  "ovaDownloadPathTemplate": "movies/${title}",
+  "renameTemplate": "[${subgroup}] ${title} S${seasonFormat}E${episodeFormat}",
+  "rename": false,
+  "standbyRss": true,
+  "skip5": false,
+  "omit": true,
+  "rss": false,
+  "proxy": false,
+  "upload": false,
+  "delete": false,
+  "notificationConfigList": []
+}

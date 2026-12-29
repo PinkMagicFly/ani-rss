@@ -5,11 +5,11 @@ import org.commonmark.node.Node;
 import org.commonmark.parser.Parser;
 import org.commonmark.renderer.html.HtmlRenderer;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
 
 import java.util.Map;
 
-@SpringBootTest
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 class AniRssApplicationTests {
 
     @Test
@@ -27,13 +27,14 @@ class AniRssApplicationTests {
 
         Map<String, Object> map = Map.of(
                 "render", render,
-                "image", "https://lain.bgm.tv/pic/cover/l/99/17/292970_mxMxx.jpg",
+                "image", "https://fixture.invalid/cover.jpg",
                 "mailImage", true
         );
 
         String html = TemplateUtil.render("mail.html", map);
 
-        System.out.println(html);
+        assertTrue(html.contains("<h1>测试</h1>"));
+        assertTrue(html.contains("https://fixture.invalid/cover.jpg"));
     }
 
 }
