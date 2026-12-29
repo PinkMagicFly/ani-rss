@@ -92,7 +92,7 @@ public class HttpReq {
         String url = req.getUrl();
         Boolean proxy = config.getProxy();
         if (!proxy) {
-            log.debug("代理未开启 {}", url);
+            log.debug("代理未开启");
             return;
         }
 
@@ -104,7 +104,7 @@ public class HttpReq {
         String proxyHost = config.getProxyHost();
         Integer proxyPort = config.getProxyPort();
         if (StrUtil.isBlank(proxyHost) || Objects.isNull(proxyPort)) {
-            log.debug("代理参数不全 {}", url);
+            log.debug("代理参数不全");
             return;
         }
 
@@ -123,9 +123,9 @@ public class HttpReq {
                         }
                     }
             );
-            log.debug("使用代理 {}", url);
+            log.debug("使用代理");
         } catch (Exception e) {
-            log.error("设置代理出现问题 {}", url);
+            log.error("设置代理出现问题");
             log.error(e.getMessage(), e);
         }
     }

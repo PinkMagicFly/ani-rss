@@ -29,60 +29,49 @@ import java.util.function.Function;
 @Slf4j
 public class ItemsUtil {
 
-    /**
-     * 获取视频列表
-     *
-     * @param ani
-     * @return
-     */
-    public static synchronized List<Item> getItems(Ani ani) {
-        String url = ani.getUrl();
-        Config config = ConfigUtil.CONFIG;
-        String s = HttpReq.get(url)
-                .timeout(config.getRssTimeout() * 1000)
-                .thenFunction(res -> {
-                    HttpReq.assertStatus(res);
-                    return res.body();
-                });
-        String subgroup = StrUtil.blankToDefault(ani.getSubgroup(), "未知字幕组");
-        List<Item> items = new ArrayList<>(ItemsUtil.getItems(ani, s, new Item().setSubgroup(subgroup))
-                .stream()
-                .peek(item -> item.setMaster(true))
-                .toList());
-        items.sort(Comparator.comparingDouble(Item::getEpisode));
-        return items;
+    public record Feed(List<Item> items, int rawCount) {}
+
+    public static List<Item> getItems(Ani ani) {
+        return getItems(ani, false).items();
     }
 
-    public static synchronized List<Item> getStandbyItems(Ani ani, StandbyRss rss) {
-        Config config = ConfigUtil.CONFIG;
-        String s = HttpReq.get(rss.getUrl())
-                .timeout(config.getRssTimeout() * 1000)
-                .thenFunction(res -> {
-                    HttpReq.assertStatus(res);
-                    return res.body();
-                });
-        String subgroup = StrUtil.blankToDefault(rss.getLabel(), "未知字幕组");
+    public static Feed getItems(Ani ani, boolean preview) {
+        return fetch(ani, ani.getUrl(), ani.getSubgroup(), true, preview);
+    }
+
+    public static List<Item> getStandbyItems(Ani ani, StandbyRss rss) {
+        return getStandbyItems(ani, rss, false).items();
+    }
+
+    public static Feed getStandbyItems(Ani ani, StandbyRss rss, boolean preview) {
         Ani clone = ObjUtil.clone(ani);
         clone.setOffset(rss.getOffset()).setSourceId(rss.getSourceId());
-        if (Objects.nonNull(rss.getRssDownloadRuleName())) {
+        if (rss.getRssDownloadRuleName() != null) {
             clone.setRssDownloadRuleName(rss.getRssDownloadRuleName());
         }
-        List<Item> items = new ArrayList<>(ItemsUtil.getItems(clone, s, new Item().setSubgroup(subgroup))
-                .stream()
-                .peek(item -> item.setMaster(false))
-                .toList());
-        items.sort(Comparator.comparingDouble(Item::getEpisode));
-        return items;
+        return fetch(clone, rss.getUrl(), rss.getLabel(), false, preview);
     }
 
-    /**
-     * 获取视频列表
-     *
-     * @param ani
-     * @param xml
-     * @return
-     */
+    private static Feed fetch(Ani ani, String url, String label, boolean master, boolean preview) {
+        String xml = HttpReq.get(url)
+                .timeout(ConfigUtil.CONFIG.getRssTimeout() * 1000)
+                .thenFunction(res -> {
+                    if (preview && !res.isOk()) throw new IllegalStateException("HTTP " + res.getStatus());
+                    HttpReq.assertStatus(res);
+                    return res.body();
+                });
+        Item prototype = new Item().setSubgroup(StrUtil.blankToDefault(label, "未知字幕组")).setMaster(master);
+        Feed feed = parse(ani, xml, prototype, preview);
+        feed.items().sort(Comparator.comparingDouble(Item::getEpisode));
+        return feed;
+    }
+
     public static List<Item> getItems(Ani ani, String xml, Item newItem) {
+        return parse(ani, xml, newItem, false).items();
+    }
+
+    private static Feed parse(Ani ani, String xml, Item newItem, boolean preview) {
+        int rawCount = 0;
         List<String> exclude = ani.getExclude();
         List<String> match = ani.getMatch();
 
@@ -105,6 +94,7 @@ public class ItemsUtil {
             if (!nodeName.equals("item")) {
                 continue;
             }
+            rawCount++;
             String itemTitle = "";
             String torrent = "";
             String length = "";
@@ -261,14 +251,15 @@ public class ItemsUtil {
         items = items.stream()
                 .filter(item -> {
                     try {
-                        return RenameUtil.rename(ani, item);
+                        return RenameUtil.rename(ani, item, preview);
                     } catch (Exception e) {
                         log.error("解析rss视频集次出现问题");
                         log.error(e.getMessage(), e);
                     }
                     return false;
                 }).toList();
-        return preferMandarinItems(items);
+        // Preview keeps competing releases. Download preference still applies to the scheduler.
+        return new Feed(new ArrayList<>(preview ? items : preferMandarinItems(items)), rawCount);
     }
 
     private static List<Item> preferMandarinItems(List<Item> items) {
@@ -295,24 +286,21 @@ public class ItemsUtil {
         return ReUtil.contains("国语|國語|国配|國配|普通话|普通話|中配|华语|華語|Mandarin|mandarin|中文配音", title);
     }
 
-    public static synchronized List<Integer> omitList(Ani ani) {
+    private static boolean checkOmissions(Ani ani) {
+        return Boolean.TRUE.equals(ConfigUtil.CONFIG.getOmit()) && Boolean.TRUE.equals(ani.getOmit())
+                && !Boolean.TRUE.equals(ani.getOva());
+    }
+
+    public static List<Integer> omitList(Ani ani) {
+        return checkOmissions(ani) ? missing(episodeMarkerNumbers(ani)) : new ArrayList<>();
+    }
+
+    public static List<Integer> omitList(Ani ani, Set<String> cache) {
+        return checkOmissions(ani) ? missing(markerNumbers(ani.getSeason(), cache)) : List.of();
+    }
+
+    private static List<Integer> missing(TreeSet<Integer> episodes) {
         ArrayList<Integer> list = new ArrayList<>();
-        Config config = ConfigUtil.CONFIG;
-        Boolean omit = config.getOmit();
-        if (!omit) {
-            return list;
-        }
-
-        if (!ani.getOmit()) {
-            return list;
-        }
-
-        Boolean ova = ani.getOva();
-        if (ova) {
-            return list;
-        }
-
-        TreeSet<Integer> episodes = episodeMarkerNumbers(ani);
         if (episodes.isEmpty()) {
             return list;
         }
@@ -337,29 +325,22 @@ public class ItemsUtil {
         return list;
     }
 
-    public static synchronized TreeSet<Integer> episodeMarkerNumbers(Ani ani) {
-        TreeSet<Integer> episodes = new TreeSet<>();
-        File torrentDir = TorrentUtil.getTorrentDir(ani);
-        File[] markerFiles = torrentDir.listFiles(file ->
-                file.isFile()
-                        && StrUtil.endWithIgnoreCase(file.getName(), ".episode")
-                        && ReUtil.contains(StringEnum.SEASON_REG, file.getName()));
-        if (ArrayUtil.isEmpty(markerFiles)) {
-            return episodes;
-        }
+    public static TreeSet<Integer> episodeMarkerNumbers(Ani ani) {
+        File dir = TorrentUtil.torrentDirectory(ConfigUtil.getConfigDir(), ani);
+        File[] files = dir.listFiles(file -> file.isFile() && StrUtil.endWithIgnoreCase(file.getName(), ".episode"));
+        if (files == null) return new TreeSet<>();
+        return markerNumbers(ani.getSeason(), Arrays.stream(files).map(File::getName).toList());
+    }
 
-        int season = ani.getSeason();
-        for (File markerFile : markerFiles) {
-            String name = markerFile.getName();
+    private static TreeSet<Integer> markerNumbers(int season, Collection<String> files) {
+        TreeSet<Integer> episodes = new TreeSet<>();
+        for (String name : files) {
+            if (!StrUtil.endWithIgnoreCase(name, ".episode")) continue;
             String seasonStr = ReUtil.get(StringEnum.SEASON_REG, name, 1);
             String episodeStr = ReUtil.get(StringEnum.SEASON_REG, name, 2);
-            if (StrUtil.isBlank(seasonStr) || StrUtil.isBlank(episodeStr)) {
-                continue;
-            }
-            if (season != Integer.parseInt(seasonStr)) {
-                continue;
-            }
-            episodes.add(Double.valueOf(episodeStr).intValue());
+            if (seasonStr == null || episodeStr == null || season != Double.parseDouble(seasonStr)) continue;
+            double number = Double.parseDouble(episodeStr);
+            if (number == Math.rint(number) && number < Integer.MAX_VALUE) episodes.add((int) number);
         }
         return episodes;
     }

@@ -1,5 +1,6 @@
 package ani.rss.controller;
 
+import ani.rss.state.LocalFiles;
 import ani.rss.annotation.Auth;
 import ani.rss.commons.FileUtils;
 import ani.rss.entity.Ani;
@@ -40,13 +41,16 @@ public class TorrentController extends BaseController {
 
         List<String> hashList = StrUtil.split(hash, ",", true, true);
         Ani ani = first.get();
-        File torrentDir = TorrentUtil.getTorrentDir(ani);
-        File[] files = FileUtils.listFiles(torrentDir);
-        for (File file : files) {
-            String name = FileUtil.mainName(file);
-            if (hashList.contains(name)) {
-                log.info("删除种子 {}", file);
-                FileUtil.del(file);
+        synchronized (LocalFiles.class) {
+            File torrentDir = TorrentUtil.getTorrentDir(ani);
+            File[] files = FileUtils.listFiles(torrentDir);
+            for (File file : files) {
+                String name = FileUtil.mainName(file);
+                if (file.isFile() && (file.getName().endsWith(".torrent") || file.getName().endsWith(".txt"))
+                        && hashList.contains(name)) {
+                    log.info("删除种子 {}", file);
+                    FileUtil.del(file);
+                }
             }
         }
         return Result.success("删除完成");

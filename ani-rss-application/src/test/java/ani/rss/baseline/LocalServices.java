@@ -27,6 +27,7 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
     private final HttpServer server;
     private final Map<String, Integer> requests = new ConcurrentHashMap<>();
     final String base;
+    private final java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newCachedThreadPool();
     volatile String torrents = "[]";
     volatile Runnable onAdd = () -> {};
 
@@ -34,6 +35,7 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         base = "http://127.0.0.1:" + server.getAddress().getPort();
         server.createContext("/", this::handle);
+        server.setExecutor(workers);
         server.start();
         ProxySelector.setDefault(this);
     }
@@ -72,6 +74,11 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
             } else {
                 String response = switch (route) {
                     case "POST /api/v2/auth/login" -> "Ok.";
+                    case "GET /rss/empty" -> "<rss><channel/></rss>";
+                    case "GET /rss/slow" -> {
+                        try { Thread.sleep(1800); } catch (InterruptedException ignored) {}
+                        yield "<rss><channel/></rss>";
+                    }
                     case INFO -> torrents;
                     case ADD -> {
                         onAdd.run();
@@ -89,7 +96,7 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
                     default -> null;
                 };
                 if (response == null) {
-                    exchange.sendResponseHeaders(404, -1);
+                    exchange.sendResponseHeaders(path.equals("/rss/bad") ? 502 : 404, -1);
                     return;
                 }
                 body = response.getBytes(UTF_8);
@@ -102,6 +109,7 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
     @Override
     public void close() {
         server.stop(0);
+        workers.shutdownNow();
         ProxySelector.setDefault(previous);
     }
 }

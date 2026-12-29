@@ -738,6 +738,10 @@ public class DownloadService {
      * @return
      */
     public String getDownloadPath(Ani ani, Config config) {
+        return getDownloadPath(ani, config, false);
+    }
+
+    String getDownloadPath(Ani ani, Config config, boolean preview) {
         Boolean customDownloadPath = ani.getCustomDownloadPath();
         String aniDownloadPath = ani.getDownloadPath();
         Boolean ova = ani.getOva();
@@ -822,7 +826,7 @@ public class DownloadService {
         downloadPathTemplate = downloadPathTemplate.replace("${seasonFormat}", seasonFormat);
         downloadPathTemplate = replaceWeek(downloadPathTemplate, ani);
 
-        String bgmId = BgmUtil.getSubjectId(ani);
+        String bgmId = preview ? RenameUtil.previewSubjectId(ani) : BgmUtil.getSubjectId(ani);
         downloadPathTemplate = downloadPathTemplate.replace("${bgmId}", bgmId);
 
         List<Func1<Ani, Object>> list = List.of(
@@ -841,7 +845,7 @@ public class DownloadService {
         downloadPathTemplate = downloadPathTemplate.replace("${tmdbid}", tmdbId);
 
         if (downloadPathTemplate.contains("${jpTitle}")) {
-            String jpTitle = RenameUtil.getJpTitle(ani);
+            String jpTitle = preview ? StrUtil.blankToDefault(ani.getJpTitle(), "${jpTitle}") : RenameUtil.getJpTitle(ani);
             downloadPathTemplate = downloadPathTemplate.replace("${jpTitle}", jpTitle);
         }
 

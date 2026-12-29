@@ -103,6 +103,8 @@ class StateStoreTests {
         assertTrue(store.accepted(upload, "copy-id", 5));
         assertFalse(store.completeAccepted(copy, "other-id", "ok", 6, 30L));
         assertTrue(store.completeAccepted(copy, "copy-id", "ok", 6, 30L));
+        assertEquals(new StateStore.Evidence("ACCEPTED", "PARTIAL"),
+                store.preview("series", 2, "TV").get(new StateStore.PreviewKey(12.5, "abc")));
         assertEquals(copy, store.enqueue(COPY, "movie", episode, "v1", null, video, "/different"));
         assertEquals("/cloud", scalar("SELECT target FROM work WHERE event_id='movie'"));
         assertTrue(store.claim(copy, 7, 30).isEmpty());

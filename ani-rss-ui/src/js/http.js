@@ -96,7 +96,10 @@ export let rssToAni = (ani) => api.post('api/rssToAni', ani)
  * @param ani 订阅
  * @returns {Promise<unknown>}
  */
-export let previewAni = (ani) => api.post('api/previewAni', ani)
+export let previewAni = (ani, sourceId) => {
+    const query = sourceId ? '?sourceId=' + encodeURIComponent(sourceId) : ''
+    return api.post('api/previewAni' + query, ani)
+}
 
 /**
  * 日志
@@ -352,7 +355,7 @@ export let getAniBySubjectId = (id) => api.post(`api/getAniBySubjectId?id=${id}`
  * @param hash 种子hash
  * @returns {Promise<unknown>}
  */
-export let deleteTorrent = (id, hash) => api.post(`api/deleteTorrent?id=${id}&hash=${hash}`)
+export let deleteTorrent = (id, hash) => api.post(`api/deleteTorrent?id=${encodeURIComponent(id)}&hash=${encodeURIComponent(hash)}`)
 
 export let importConfig = (file) => {
     const formData = new FormData();

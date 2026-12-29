@@ -18,6 +18,17 @@ public class Item implements Serializable {
     private Double sourceEpisode;
     private Integer offsetSnapshot;
     private String scopeSnapshot;
+    private String rowId;
+    private Boolean diskFile;
+    private Boolean historyMarker;
+    private Double logicalEpisode;
+    private Double markerEpisode;
+    private Boolean episodeBanned;
+    private Boolean torrentBanned;
+    private Boolean cached;
+    private String qbStatus;
+    private String uploadStatus;
+    private Boolean autoDownload;
 
     /**
      * 标题

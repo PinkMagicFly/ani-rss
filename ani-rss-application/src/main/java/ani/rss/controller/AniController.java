@@ -16,6 +16,7 @@ import ani.rss.enums.SortTypeEnum;
 import ani.rss.service.AniService;
 import ani.rss.service.ClearService;
 import ani.rss.service.DownloadService;
+import ani.rss.service.PreviewService;
 import ani.rss.task.RssTask;
 import ani.rss.util.other.*;
 import cn.hutool.core.bean.BeanUtil;
@@ -461,30 +462,9 @@ public class AniController extends BaseController {
     @Auth
     @Operation(summary = "预览订阅")
     @PostMapping("/previewAni")
-    public Result<Map<String, Object>> previewAni(@RequestBody Ani ani) {
-        List<Item> items = ItemsUtil.getItems(ani);
-
-        String downloadPath = downloadService.getDownloadPath(ani);
-
-        for (Item item : items) {
-            item.setLocal(false);
-            if (TorrentUtil.exists(ani, item)) {
-                item.setLocal(true);
-                continue;
-            }
-            if (downloadService.itemDownloaded(ani, item, false)) {
-                item.setLocal(true);
-            }
-        }
-
-        List<Integer> omitList = ItemsUtil.omitList(ani);
-
-        Map<String, Object> map = Map.of(
-                "downloadPath", downloadPath,
-                "items", items,
-                "omitList", omitList
-        );
-        return Result.success(map);
+    public Result<Map<String, Object>> previewAni(@RequestBody Ani ani,
+                                                   @RequestParam(value = "sourceId", required = false) String sourceId) {
+        return Result.success(PreviewService.preview(ani, sourceId, downloadService));
     }
 
     @Auth

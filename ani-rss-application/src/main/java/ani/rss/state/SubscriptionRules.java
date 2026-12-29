@@ -19,7 +19,15 @@ public final class SubscriptionRules {
     }
 
     public static void initialize(Ani ani) {
-        if (missing(ani.getUrl()) || missing(ani.getTitle()) || ani.getSeason() == null
+        initialize(ani, false);
+    }
+
+    public static void initializePreview(Ani draft) {
+        initialize(draft, true);
+    }
+
+    private static void initialize(Ani ani, boolean preview) {
+        if ((!preview && missing(ani.getUrl())) || missing(ani.getTitle()) || ani.getSeason() == null
                 || ani.getTitle().matches(".*[/\\\\].*") || Set.of(".", "..").contains(ani.getTitle())) {
             throw new IllegalArgumentException("订阅 url、title 或 season 无效");
         }

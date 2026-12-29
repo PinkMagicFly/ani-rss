@@ -23,6 +23,10 @@ public class RenameUtil {
     public static final String REG_STR = "(.*|\\[.*])(( - |Vol |[Ee][Pp]?)\\d+(\\.5)?( ?\\(\\d+\\))?|【\\d+(\\.5)?】|\\[\\d+(\\.5)?( ?\\(\\d+\\))?( ?[vV]\\d)?( ?END)?( ?完)?( ?FIN)?]|第\\d+(\\.5)?[话話集]( - END)?|^\\[TOC].* \\d+|^六四位元字幕组.*★\\d+(\\.5)?★)";
 
     public static Boolean rename(Ani ani, Item item) {
+        return rename(ani, item, false);
+    }
+
+    static Boolean rename(Ani ani, Item item, boolean preview) {
         Config config = ConfigUtil.CONFIG;
 
         int offset = ani.getOffset();
@@ -114,13 +118,13 @@ public class RenameUtil {
         renameTemplate = renameTemplate.replace("${tmdbid}", tmdbId);
         renameTemplate = renameTemplate.replace("${title}", title);
 
-        renameTemplate = replaceEpisodeTitle(renameTemplate, renameEpisode, ani);
+        if (!preview) renameTemplate = replaceEpisodeTitle(renameTemplate, renameEpisode, ani);
 
-        String bgmId = BgmUtil.getSubjectId(ani);
+        String bgmId = preview ? previewSubjectId(ani) : BgmUtil.getSubjectId(ani);
         renameTemplate = renameTemplate.replace("${bgmId}", bgmId);
 
         if (renameTemplate.contains("${jpTitle}")) {
-            String jpTitle = getJpTitle(ani);
+            String jpTitle = preview ? StrUtil.blankToDefault(ani.getJpTitle(), "${jpTitle}") : getJpTitle(ani);
             renameTemplate = renameTemplate.replace("${jpTitle}", jpTitle);
         }
 
@@ -143,6 +147,11 @@ public class RenameUtil {
         item
                 .setReName(reName);
         return true;
+    }
+
+    // Do not resolve missing metadata over the network in a preview.
+    public static String previewSubjectId(Ani ani) {
+        return StrUtil.blankToDefault(ReUtil.get("/([0-9]+)/?$", ani.getBgmUrl(), 1), "${bgmId}");
     }
 
     private static boolean isOffsetRename(Ani ani) {

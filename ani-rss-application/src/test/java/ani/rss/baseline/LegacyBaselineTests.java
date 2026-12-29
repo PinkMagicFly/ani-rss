@@ -9,6 +9,13 @@ import ani.rss.entity.Config;
 import ani.rss.entity.Item;
 import ani.rss.entity.TorrentsInfo;
 import ani.rss.service.DownloadService;
+import ani.rss.service.PreviewService.Source;
+import ani.rss.state.DownloadJournal;
+import ani.rss.state.StateStore;
+import ani.rss.entity.TorrentBan;
+import ani.rss.entity.RssDownloadRuleTemplate;
+import ani.rss.controller.TorrentController;
+import cn.hutool.core.util.ObjectUtil;
 import ani.rss.util.basic.HttpReq;
 import ani.rss.util.other.AniUtil;
 import ani.rss.util.other.ConfigUtil;
@@ -88,21 +95,147 @@ class LegacyBaselineTests {
         TorrentUtil.DOWNLOAD = originalDownloader;
     }
 
-    @Test
-    void previewOnlyReadsMainEvenWithTwoWorkingStandbys() {
+    private Map<String, Object> preview(Ani draft, String sourceId) {
         AniController controller = new AniController();
         ReflectionTestUtils.setField(controller, "downloadService", downloads);
-        var data = controller.previewAni(series).getData();
-        var items = ((List<?>) data.get("items")).stream().map(Item.class::cast).toList();
-        assertEquals(List.of(1.0, 12.5), items.stream().map(Item::getEpisode).toList());
-        assertTrue(items.stream().allMatch(Item::getMaster));
-        assertEquals(Map.of("GET /rss/main", 1), local.calls());
+        return controller.previewAni(draft, sourceId).getData();
+    }
 
-        var mirror = ItemsUtil.getStandbyItems(series, series.getStandbyRssList().get(0)).get(0);
-        var other = ItemsUtil.getStandbyItems(series, series.getStandbyRssList().get(1)).get(0);
-        assertEquals(items.get(0).getInfoHash(), mirror.getInfoHash());
-        assertNotEquals(items.get(0).getInfoHash(), other.getInfoHash());
+    private static List<Item> rows(Map<String, Object> data) {
+        return ((List<?>) data.get("items")).stream().map(Item.class::cast).toList();
+    }
+
+    private static List<Source> sources(Map<String, Object> data) {
+        return ((List<?>) data.get("sources")).stream().map(Source.class::cast).toList();
+    }
+
+    @Test
+    void orbitCombinedPreview() throws Exception {
+        var before = GsonStatic.toJson(series);
+        var data = preview(series, null);
+        var items = rows(data);
         assertEquals(Map.of("GET /rss/main", 1, "GET /rss/mirror", 1, "GET /rss/alternate", 1), local.calls());
+        assertEquals(List.of(1.0, 1.0, 1.0, 12.5), items.stream().map(Item::getLogicalEpisode).toList());
+        assertEquals(List.of(true, false, false, true), items.stream().map(Item::getMaster).toList());
+        assertEquals(4, items.stream().map(Item::getRowId).distinct().count());
+        assertEquals(2, items.stream().limit(3).map(Item::getInfoHash).distinct().count());
+        assertEquals("[Primary] Orbit S02E01", items.get(0).getReName());
+        assertEquals("S02E12.5", items.get(3).getEpisodeMarkerToken());
+        assertEquals(before, GsonStatic.toJson(series));
+        assertFalse(TorrentUtil.torrentDirectory(temp.toFile(), series).exists());
+        String sample = GsonStatic.toJson(data).replace(local.base, ORIGIN).replace(temp + "/", "");
+        var fixture = Files.readString(FIXTURES.resolveSibling("preview-orbit.json"));
+        assertEquals(com.google.gson.JsonParser.parseString(fixture), com.google.gson.JsonParser.parseString(sample));
+
+        CONFIG.setSkip5(true).setStandbyRss(false);
+        var second = preview(series, null);
+        assertEquals(3, rows(second).size());
+        assertTrue(sources(second).stream().noneMatch(s -> !s.master() && s.autoDownload()));
+        assertEquals(items.stream().limit(3).map(Item::getRowId).toList(),
+                rows(second).stream().map(Item::getRowId).toList());
+        assertEquals(Map.of("GET /rss/main", 2, "GET /rss/mirror", 2, "GET /rss/alternate", 2), local.calls());
+    }
+
+    @Test
+    void partialFailuresAndRetry() {
+        CONFIG.setRssTimeout(1);
+        var draft = ObjectUtil.clone(series).setUrl(local.base + "/rss/slow?token=secret");
+        draft.getStandbyRssList().get(0).setUrl(local.base + "/rss/empty");
+        var data = preview(draft, null);
+        assertEquals(List.of("ERROR", "EMPTY", "SUCCESS"), sources(data).stream().map(Source::status).toList());
+        assertEquals("请求超时", sources(data).get(0).error());
+        assertEquals("Alternate", rows(data).get(0).getSubgroup());
+        draft.setUrl(series.getUrl());
+        assertEquals(2, rows(preview(draft, sources(data).get(0).sourceId())).size());
+        draft.setUrl(local.base + "/rss/bad?secret");
+        draft.getStandbyRssList().get(0).setUrl(local.base + "/rss/bad");
+        var bad = preview(draft, null);
+        assertEquals(List.of("HTTP 502", "HTTP 502", ""), sources(bad).stream().map(Source::error).toList());
+        assertEquals(1, rows(bad).size());
+        draft.setUrl(local.base + "/rss/empty");
+        assertEquals(1, rows(preview(draft, null)).size());
+        assertEquals(Map.of("GET /rss/slow", 1, "GET /rss/main", 1, "GET /rss/bad", 3,
+                "GET /rss/empty", 2, "GET /rss/alternate", 3), local.calls());
+    }
+
+    @Test
+    void draftUsesIndependentRulesAndNumbers() {
+        CONFIG.setRssDownloadRuleTemplates(List.of(new RssDownloadRuleTemplate()
+                .setEnable(true).setName("filter").setMustContain("missing")));
+        var draft = ObjectUtil.clone(series).setId("").setSourceId(null).setOffsetScope("EPISODE");
+        var mirror = draft.getStandbyRssList().get(0).setLabel("Draft").setOffset(2).setSourceId(null);
+        draft.getStandbyRssList().get(1).setRssDownloadRuleName("filter");
+        var data = preview(draft, null);
+        assertEquals("FILTERED", sources(data).get(2).status());
+        assertEquals(List.of(1.0, 3.0, 12.5), rows(data).stream().map(Item::getLogicalEpisode).toList());
+        assertEquals(28.0, rows(data).get(0).getEpisode());
+        assertEquals(3.0, rows(data).get(1).getMarkerEpisode());
+        assertEquals("[Draft] Orbit S02E01", rows(data).get(1).getReName());
+        assertNull(rows(data).get(0).getCached());
+        assertNull(mirror.getSourceId());
+        assertEquals(-27, draft.getOffset());
+        java.util.Collections.reverse(draft.getStandbyRssList());
+        assertEquals(rows(data), rows(preview(draft, null)));
+        assertEquals(Map.of("GET /rss/main", 2, "GET /rss/mirror", 2, "GET /rss/alternate", 2), local.calls());
+    }
+
+    @Test
+    void diskEvidenceNeverSavesATorrentOrMutatesBans() throws Exception {
+        CONFIG.setRename(true).setFileExist(true);
+        String hash = "3fb6ba0cff9ed82a689347f8d604f6dc63434fb6";
+        series.setTorrentBans(List.of(new TorrentBan(hash, List.of())));
+        Path dir = TorrentUtil.getTorrentDir(series).toPath();
+        Path cache = Files.createFile(dir.resolve(hash + ".torrent"));
+        Path marker = Files.createFile(dir.resolve("S02E01.episode"));
+        Files.createFile(Files.createDirectories(Path.of(downloads.getDownloadPath(series))).resolve("Orbit S02E12.5.mkv"));
+        var items = rows(preview(series, null));
+        assertEquals(2, items.stream().filter(Item::getTorrentBanned).count());
+        assertEquals(2, items.stream().filter(Item::getCached).count());
+        assertEquals(3, items.stream().filter(Item::getEpisodeBanned).count());
+        assertEquals(3, items.stream().filter(Item::getHistoryMarker).count());
+        assertEquals(1, items.stream().filter(Item::getDiskFile).count());
+        assertTrue(items.get(3).getDiskFile());
+        assertEquals(2, dir.toFile().list().length);
+        new TorrentController().deleteTorrent(series.getId(), hash + ",S02E01");
+        assertFalse(Files.exists(cache));
+        assertTrue(Files.exists(marker));
+        assertEquals(hash, series.getTorrentBans().get(0).infoHash());
+        assertEquals(List.of(1.0), series.getNotDownload());
+        assertEquals(Map.of("GET /rss/main", 1, "GET /rss/mirror", 1, "GET /rss/alternate", 1), local.calls());
+    }
+
+    @Test
+    void receiptsApplyOnlyToMatchingEpisodeAndHash() throws Exception {
+        StateStore store = DownloadJournal.store();
+        String hash = "3fb6ba0cff9ed82a689347f8d604f6dc63434fb6";
+        long episode = store.episode(series.getId(), 2, "TV", java.math.BigDecimal.ONE);
+        long candidate = store.candidate(episode, series.getSourceId(), hash, hash,
+                java.math.BigDecimal.valueOf(28), -27, "BOTH", List.of());
+        long download = store.enqueue(StateStore.Kind.DOWNLOAD, "d", episode, "v1", candidate, null, null);
+        var claim = store.claim(download, 0, 30).orElseThrow();
+        assertTrue(store.intent(claim, 1));
+        assertTrue(store.accepted(claim, hash, 2));
+        long video = store.registerFile(download, "VIDEO", "1.mkv", 42, "v", null, "/downloads/1.mkv");
+        long copy = store.enqueue(StateStore.Kind.COPY, "v", episode, "v1", null, video, "/cloud");
+        var upload = store.claim(copy, 3, 30).orElseThrow();
+        assertTrue(store.intent(upload, 4));
+        assertTrue(store.complete(upload, "ok", 5, 30L));
+        var items = rows(preview(series, null));
+        assertEquals(List.of("ACCEPTED", "ACCEPTED", "NONE", "NONE"), items.stream().map(Item::getQbStatus).toList());
+        assertEquals(List.of("SUCCEEDED", "SUCCEEDED", "NONE", "NONE"), items.stream().map(Item::getUploadStatus).toList());
+        assertTrue(items.stream().noneMatch(Item::getLocal));
+        assertEquals(Map.of("GET /rss/main", 1, "GET /rss/mirror", 1, "GET /rss/alternate", 1), local.calls());
+    }
+
+    @Test
+    void incompleteFeedsAndMissingMetadataStayLocal() {
+        var draft = ObjectUtil.clone(series).setUrl("").setBgmUrl("").setJpTitle("")
+                .setCustomRenameTemplateEnable(true).setCustomRenameTemplate("${title} ${episodeTitle} ${jpTitle}");
+        draft.getStandbyRssList().get(0).setUrl("");
+        var data = preview(draft, null);
+        assertEquals(List.of("ERROR", "ERROR", "SUCCESS"), sources(data).stream().map(Source::status).toList());
+        assertEquals("Orbit ${episodeTitle} ${jpTitle}", rows(data).get(0).getReName());
+        assertEquals(Map.of("GET /rss/alternate", 1), local.calls());
     }
 
     @Test
