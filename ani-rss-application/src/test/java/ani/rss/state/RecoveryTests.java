@@ -222,7 +222,9 @@ class RecoveryTests {
         Collections.reverse(edited.getStandbyRssList());
         edited.setTorrentBans(List.of(new TorrentBan("ABC", List.of("alias"))));
         edited.getNotDownload().add(12.5);
-        SubscriptionRules.edit(current, edited);
+        // Simulate a versioned rule write. General form edits cannot modify rules anymore.
+        edited.setRuleRevision(current.getRuleRevision() + 1);
+        SubscriptionRules.initialize(edited);
         batch.subscriptions().set(0, edited);
         files.saveSubscriptions(batch.config().getBatchId(), batch.subscriptions());
         files.startup();

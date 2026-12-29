@@ -1,4 +1,5 @@
 {
+  "rules": {"ruleRevision": 0, "notDownload": [1], "legacyOffsets": [0], "episodeBans": [], "torrentBans": []},
   "sources": [
     {
       "sourceId": "07b816c8-d9bd-38b6-88bb-d05d002d2e8e",

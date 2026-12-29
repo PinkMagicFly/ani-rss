@@ -36,6 +36,8 @@ export let addAni = (ani) => api.post('api/addAni', ani)
  */
 export let setAni = (move, ani) => api.post(`api/setAni?move=${move}`, ani)
 
+export const downloadRules = request => api.post('api/downloadRules', request)
+
 /**
  * 删除订阅
  * @param deleteFiles 同时删除本地文件

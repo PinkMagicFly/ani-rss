@@ -61,11 +61,21 @@ const editChange = async (fun) => {
 }
 
 const editAni = () => {
-  let action = () => http.setAni(move.value, ani.value)
+  const edited = ani.value
+  let action = () => http.setAni(move.value, edited)
       .then(res => {
         ElMessage.success(res.message)
         window.$reLoadList()
         dialogVisible.value = false
+      })
+      .catch(async error => {
+        if (!edited.formBatch || !error.message?.includes('订阅规则已更新')) return
+        const {data} = await http.downloadRules({id: edited.id, formBatch: edited.formBatch,
+          ruleRevision: edited.ruleRevision, changes: []})
+        if (edited !== ani.value) return
+        const {submitted, conflict, ...rules} = data
+        Object.assign(edited, rules)
+        ElMessage.warning('最新禁令已载入，其他编辑已保留，请核对后重新保存')
       })
       .finally(callback.value)
 

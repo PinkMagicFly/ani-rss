@@ -1,6 +1,14 @@
 package ani.rss.controller;
 
 import ani.rss.annotation.Auth;
+import ani.rss.service.DownloadService;
+import ani.rss.state.DownloadJournal;
+import ani.rss.state.StateStore;
+import ani.rss.state.TorrentIdentity;
+import ani.rss.util.other.AniUtil;
+import jakarta.annotation.Resource;
+import java.math.BigDecimal;
+import java.sql.SQLException;
 import ani.rss.commons.FileUtils;
 import ani.rss.download.qBittorrent;
 import ani.rss.entity.*;
@@ -36,6 +44,9 @@ import java.util.stream.Collectors;
 @RestController
 public class CollectionController extends BaseController {
 
+    @Resource
+    private DownloadService downloadService;
+
     @Auth
     @Operation(summary = "开始下载合集")
     @PostMapping("/startCollection")
@@ -48,6 +59,8 @@ public class CollectionController extends BaseController {
             torrentFile = new TorrentFile(tempFile);
         } catch (Exception e) {
             throw new RuntimeException(e);
+        } finally {
+            FileUtil.del(tempFile);
         }
         Ani ani = collectionInfo.getAni();
         String title = ani.getTitle();
@@ -55,7 +68,14 @@ public class CollectionController extends BaseController {
         String downloadPath = ani.getDownloadPath();
 
         String name = StrFormatter.format("[{}] {} 第{}季", subgroup, title, ani.getSeason());
-        download(name, tempFile, downloadPath, List.of("ANI-RSS合集下载", subgroup));
+        List<Item> selected = preview(collectionInfo);
+        if (selected.isEmpty()) return Result.error("没有可确认的合集条目");
+        try {
+            download(ani, selected, name, torrentFile, Base64.decode(torrent), downloadPath,
+                    List.of("ANI-RSS合集下载", subgroup));
+        } catch (SQLException e) {
+            return Result.error("无法核对合集投递记录，请检查任务状态");
+        }
 
         TorrentsInfo torrentsInfo = new TorrentsInfo()
                 .setHash(torrentFile.getHexHash());
@@ -76,7 +96,8 @@ public class CollectionController extends BaseController {
             }
         }
 
-        Map<String, String> reNameMap = preview(collectionInfo)
+        if (files.isEmpty()) return Result.error("提交待确认，请先核对 qB");
+        Map<String, String> reNameMap = selected
                 .stream()
                 .map(item -> {
                     Optional<qBittorrent.FileEntity> fileEntity = files.stream()
@@ -95,6 +116,7 @@ public class CollectionController extends BaseController {
                         Item::getReName
                 ));
 
+        if (reNameMap.size() != selected.size()) return Result.error("已提交，文件匹配不完整，请核对 qB");
         String host = config.getDownloadToolHost();
 
         for (int i = 0; i < 30; i++) {
@@ -183,6 +205,8 @@ public class CollectionController extends BaseController {
             torrentFile = new TorrentFile(tempFile);
         } catch (Exception e) {
             throw new RuntimeException(e);
+        } finally {
+            FileUtil.del(tempFile);
         }
 
         Ani ani = collectionInfo.getAni();
@@ -281,7 +305,44 @@ public class CollectionController extends BaseController {
                 .toList();
     }
 
-    public static synchronized void download(String name, File torrentFile, String savePath, List<String> tags) {
+    private Ani checkCollection(Ani draft, String hash, List<Item> selected, int fileCount,
+                                Set<String> owners) {
+        Ani owner = null;
+        for (Ani current : AniUtil.ANI_LIST) {
+            if (current.getTorrentBans().stream().anyMatch(ban -> hash.equals(ban.infoHash())))
+                throw new IllegalArgumentException("已跳过，合集种子已禁止");
+            boolean related = owners.contains(current.getId()) || current.getId().equals(draft.getId())
+                    || current.getSeason().equals(draft.getSeason()) && (current.getTitle().equalsIgnoreCase(draft.getTitle().trim())
+                    || StrUtil.isNotBlank(current.getBgmUrl()) && current.getBgmUrl().equals(draft.getBgmUrl()))
+                    || downloadService.getDownloadPath(current, ConfigUtil.CONFIG, true)
+                        .equals(FileUtils.getAbsolutePath(draft.getDownloadPath()));
+            if (!related) continue;
+            if (owner != null) throw new IllegalArgumentException("合集归属冲突，请核对");
+            owner = current;
+            if (current.getTorrentBans().stream().anyMatch(b -> TorrentIdentity.hash(b.infoHash()) == null))
+                throw new IllegalArgumentException("存在待核对的种子禁令");
+            if (current.getNotDownload().isEmpty() && current.getEpisodeBans().isEmpty()) continue;
+            if (selected.size() != fileCount) throw new IllegalArgumentException("无法排除合集内受禁文件");
+            for (Item item : selected) {
+                item.setInfoHash(hash);
+                // Check both the proposed collection mapping and the saved subscription's mapping.
+                // A different offset in the collection form must not evade an existing episode ban.
+                Double raw = item.getSourceEpisode();
+                if (raw == null || DownloadJournal.reason(current, item) != DownloadJournal.Reason.ALLOW)
+                    throw new IllegalArgumentException("已跳过，包含受禁集或集号不明确");
+                int offset = current.getOva() ? 0 : current.getOffset();
+                double filename = Ani.OFFSET_SCOPE_EPISODE.equals(current.getOffsetScope()) ? raw : raw + offset;
+                Item mapped = new Item().setInfoHash(hash).setSourceEpisode(raw)
+                        .setOffsetSnapshot(offset).setEpisode(filename);
+                if (DownloadJournal.reason(current, mapped) != DownloadJournal.Reason.ALLOW)
+                    throw new IllegalArgumentException("已跳过，按订阅偏移映射到受禁集");
+            }
+        }
+        return owner;
+    }
+
+    private void download(Ani draft, List<Item> selected, String name, TorrentFile torrent,
+                          byte[] bytes, String savePath, List<String> tags) throws SQLException {
         Config config = ConfigUtil.CONFIG;
         String host = config.getDownloadToolHost();
         String download = config.getDownloadToolType();
@@ -298,8 +359,10 @@ public class CollectionController extends BaseController {
 
         Boolean qbUseDownloadPath = config.getQbUseDownloadPath();
 
-        HttpReq.post(host + "/api/v2/torrents/add")
-                .form("torrents", torrentFile)
+        String hash = TorrentIdentity.hash(torrent.getHexHash());
+        Assert.notNull(hash, "合集身份待核对");
+        var request = HttpReq.post(host + "/api/v2/torrents/add")
+                .form("torrents", bytes, hash + ".torrent")
                 .form("addToTopOfQueue", false)
                 .form("autoTMM", false)
                 .form("category", "")
@@ -318,8 +381,55 @@ public class CollectionController extends BaseController {
                 .form("tags", CollUtil.join(tags, ","))
                 .form("ratioLimit", ratioLimit)
                 .form("seedingTimeLimit", seedingTimeLimit)
-                .form("inactiveSeedingTimeLimit", inactiveSeedingTimeLimit)
-                .then(HttpReq::assertStatus);
+                .form("inactiveSeedingTimeLimit", inactiveSeedingTimeLimit);
+        StateStore store = DownloadJournal.store();
+        if (qBittorrent.present(host, hash)) {
+            store.clearCollectionIntent(hash);
+            throw new IllegalArgumentException("已提交，请核对 qB");
+        }
+        StateStore.Claim claim = null;
+        synchronized (AniUtil.class) {
+            Ani owner = checkCollection(draft, hash, selected, torrent.getFilenames().length, store.owners(hash));
+            if (owner != null) {
+                long episode = store.episode(owner.getId(), owner.getSeason(), "COLLECTION", BigDecimal.ZERO);
+                long candidate = store.candidate(episode, "collection", hash, hash, BigDecimal.ZERO, 0, "BOTH", List.of());
+                claim = store.claimDownload(episode, candidate, hash, savePath, hash)
+                        .orElseThrow(() -> new IllegalArgumentException("合集已提交或提交待确认"));
+            }
+            if (!store.reserveCollection(hash)) {
+                if (claim != null) store.cancelReady(claim.id(), "COLLECTION_PENDING");
+                throw new IllegalArgumentException("提交待确认，请先核对 qB");
+            }
+            if (claim != null && !store.intent(claim, System.currentTimeMillis())) {
+                store.clearCollectionIntent(hash);
+                throw new IllegalArgumentException("投递任务已失效");
+            }
+            boolean sent;
+            try {
+                sent = DownloadJournal.post(request);
+            } catch (RuntimeException e) {
+                if (claim != null) store.uncertain(claim, "QB_UNCONFIRMED");
+                throw new IllegalArgumentException("提交待确认，请先核对 qB");
+            }
+            if (!sent) {
+                if (claim != null) store.rejected(claim);
+                store.clearCollectionIntent(hash);
+                throw new IllegalArgumentException("qB 拒绝添加合集");
+            }
+        }
+        try {
+            for (int i = 0; i < 3; i++) {
+                if (i > 0) ThreadUtil.sleep(500);
+                if (!qBittorrent.present(host, hash)) continue;
+                if (claim != null) store.accepted(claim, hash, System.currentTimeMillis());
+                store.clearCollectionIntent(hash);
+                return;
+            }
+        } catch (RuntimeException ignored) {
+            // Preserve the intent even when the status lookup fails.
+        }
+        if (claim != null) store.uncertain(claim, "QB_UNCONFIRMED");
+        throw new IllegalArgumentException("提交待确认，请先核对 qB");
     }
 
 }

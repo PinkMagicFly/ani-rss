@@ -24,8 +24,10 @@
       </div>
       <div class="tools">
         <span>共 {{ showItems.length }} 行 · 已选 {{ hashes.length }} 种 / {{ episodes.size }} 集</span>
-        <el-button text bg :disabled="!selected.length" @click="allowDownload">允许整集</el-button>
-        <el-button text bg :disabled="!selected.length" @click="notDownload">禁止整集</el-button>
+        <el-button text bg type="warning" :disabled="!selected.length || loading" @click="changeRules('TORRENT', 'BAN')">禁止种子</el-button>
+        <el-button text bg :disabled="!selected.length || loading" @click="changeRules('TORRENT', 'ALLOW')">允许种子</el-button>
+        <el-button text bg type="warning" :disabled="!selected.length || loading" @click="changeRules('EPISODE', 'BAN')">禁止整集</el-button>
+        <el-button text bg :disabled="!selected.length || loading" @click="changeRules('EPISODE', 'ALLOW')">允许整集</el-button>
         <popconfirm :key="cacheHashes.join(',')" @confirm="delTorrent"
                     :title="`删除 ${cacheHashes.length} 个种子缓存？保留禁令和处理标记。`">
           <template #reference>
@@ -57,11 +59,15 @@
         <el-table-column label="原集 / 命名 / 标记" width="136">
           <template #default="{row}">{{ row.sourceEpisode ?? '—' }} / {{ row.episode }} / {{ row.markerEpisode ?? '—' }}</template>
         </el-table-column>
-        <el-table-column label="禁下" width="88">
+        <el-table-column label="禁下" width="128">
           <template #default="{row}">
             <el-tag v-if="blocked(row)" type="danger" size="small">整集</el-tag>
             <el-tag v-if="row.torrentBanned" type="warning" size="small">单种</el-tag>
-            <span v-if="!blocked(row) && !row.torrentBanned">{{ row.torrentBanned == null ? '—' : '无' }}</span>
+            <div v-if="row.skipReason" class="error">{{ row.skipReason }}</div>
+            <span v-else-if="blocked(row) || row.torrentBanned">
+              {{ ['ACCEPTED', 'SUCCEEDED', 'UNKNOWN', 'INTENT'].includes(row.qbStatus) ? '禁止再投' : '已跳过' }}
+            </span>
+            <span v-else>无</span>
           </template>
         </el-table-column>
         <el-table-column label="本地证据" width="152">
@@ -74,7 +80,7 @@
           </template>
         </el-table-column>
         <el-table-column label="qB / 上传" width="150">
-          <template #default="{row}">{{ states[row.qbStatus] || '未知' }} / {{ states[row.uploadStatus] || '未知' }}</template>
+          <template #default="{row}">{{ qbState(row.qbStatus) }} / {{ states[row.uploadStatus] || '未知' }}</template>
         </el-table-column>
         <el-table-column label="字幕组" prop="subgroup" width="108"/>
         <el-table-column label="标题" prop="title" min-width="310"/>
@@ -90,7 +96,10 @@
       <el-alert v-if="data.omitList.length" type="warning" :closable="false"
                 :title="'缺少集数 ' + data.omitList.slice(0, 10).join('、')"/>
       <div class="tools footer">
-        <span class="muted">整集操作按命名号修改草稿，保存订阅后生效。单种禁令保持不变。</span>
+        <span class="muted">
+          {{ props.ani.formBatch ? '禁令独立保存，关闭编辑不撤销。' : '禁令随新订阅保存，取消草稿即放弃。' }}
+          同种跨源联动，整集按逻辑集号生效。解除一种限制会保留另一种。已提交任务不会被删除。
+        </span>
         <el-button text bg @click="dialogVisible = false">关闭</el-button>
       </div>
     </div>
@@ -116,6 +125,8 @@ let sequence = 0
 
 const states = {READY: '待处理', CLAIMED: '已领取', INTENT: '待确认', UNKNOWN: '待确认', ACCEPTED: '已接单',
   SUCCEEDED: '已完成', PARTIAL: '部分完成', PENDING: '待完成', CANCELLED: '已取消', NONE: '无记录'}
+const qbState = state => ['UNKNOWN', 'INTENT'].includes(state) ? '提交待确认'
+    : state === 'ACCEPTED' ? '已提交' : states[state] || '未知'
 const flag = value => value == null ? '未知' : value ? '有' : '无'
 function sourceText(source) {
   if (source.status === 'ERROR') return source.error || '请求失败'
@@ -138,7 +149,7 @@ const duplicates = computed(() => {
   }
   return repeated
 })
-const blocked = row => props.ani.notDownload?.includes(row.episode) ?? row.episodeBanned
+const blocked = row => row.episodeBanned
 const filters = {
   '所有状态': () => true,
   '已禁下': row => blocked(row) || row.torrentBanned,
@@ -230,6 +241,11 @@ async function load(sourceId) {
     const response = await http.previewAni(props.ani, sourceId)
     if (request !== sequence) return
     data.value = normalize(response.data, sourceId)
+    if (props.ani.formBatch && response.data.rules) {
+      if (props.ani.ruleRevision !== response.data.rules.ruleRevision) error.value = '禁令已变更，已加载最新规则，请核对后操作'
+      Object.assign(props.ani, response.data.rules)
+      reflectRules(props.ani)
+    }
     if (!labels.value.has(sourceSelect.value)) sourceSelect.value = ''
   } catch {
     if (request === sequence) error.value = '预览加载失败，请重试'
@@ -254,13 +270,100 @@ async function delTorrent() {
   }
 }
 
-function notDownload() {
-  const numbers = selected.value.map(row => row.episode)
-  props.ani.notDownload = [...new Set([...(props.ani.notDownload || []), ...numbers])]
+const aliases = row => [row.entryId, row.torrent].filter(Boolean)
+const matches = (ban, target) => target.infoHash && reliableHash(ban)
+    ? target.infoHash === ban.infoHash.toLowerCase()
+    : target.aliases.some(alias => ban.aliases?.includes(alias))
+const legacyMatch = (number, row, rules) => number === row.episode ||
+    (rules.legacyOffsets || [0]).some(offset => number + offset === row.logicalEpisode)
+const target = row => ({infoHash: reliableHash(row) ? row.infoHash.toLowerCase() : null, aliases: aliases(row)})
+
+function reflectRules(rules, submitted) {
+  const bans = rules.torrentBans || []
+  const unknown = bans.some(ban => !reliableHash(ban))
+  const linked = new Set()
+  for (const row of data.value.items) {
+    row.episodeBanned = rules.episodeBans?.includes(row.logicalEpisode) ||
+        (rules.notDownload || []).some(number => legacyMatch(number, row, rules))
+    row.torrentBanned = bans.some(ban => matches(ban, target(row)))
+    if (row.torrentBanned && reliableHash(row)) linked.add(row.infoHash.toLowerCase())
+    if (submitted) {
+      const task = submitted.find(task => task.infoHash === row.infoHash?.toLowerCase())
+      if (task) row.qbStatus = task.status
+    }
+  }
+  for (const row of data.value.items) {
+    if (linked.has(row.infoHash?.toLowerCase())) row.torrentBanned = true
+    row.skipReason = row.episodeBanned && rules.notDownload?.length && rules.legacyOffsets?.length > 1
+        ? '旧命名号对应多个逻辑集，请核对'
+        : !row.torrentBanned && !row.episodeBanned && (unknown || !reliableHash(row)) ? '种子身份待核对' : ''
+  }
 }
-function allowDownload() {
-  const numbers = new Set(selected.value.map(row => row.episode))
-  props.ani.notDownload = (props.ani.notDownload || []).filter(number => !numbers.has(number))
+
+function draftRules(ani, changes) {
+  const rules = {notDownload: [...(ani.notDownload || [])], legacyOffsets: ani.legacyOffsets,
+    episodeBans: [...(ani.episodeBans || [])], torrentBans: [...(ani.torrentBans || [])]}
+  for (const change of changes) {
+    const ban = change.action === 'BAN'
+    if (change.scope === 'EPISODE') {
+      if (ban) {
+        if (!rules.episodeBans.includes(change.logicalEpisode)) rules.episodeBans.push(change.logicalEpisode)
+      } else {
+        rules.episodeBans = rules.episodeBans.filter(n => n !== change.logicalEpisode)
+        rules.notDownload = rules.notDownload.filter(n => !legacyMatch(n, change, rules))
+      }
+    } else if (ban) {
+      if (!rules.torrentBans.some(b => matches(b, change)))
+        rules.torrentBans.push({infoHash: change.infoHash, aliases: change.aliases})
+    } else rules.torrentBans = rules.torrentBans.filter(b => !matches(b, change))
+  }
+  return rules
+}
+
+async function changeRules(scope, action) {
+  if (loading.value || !selected.value.length) return
+  const ani = props.ani
+  const changes = selected.value.map(row => ({scope, action, logicalEpisode: row.logicalEpisode,
+    episode: row.episode, ...target(row)}))
+  if (scope === 'TORRENT' && changes.some(c => !c.infoHash && !c.aliases.length)) {
+    error.value = '缺少种子身份，请刷新来源后重试'
+    return
+  }
+  error.value = ''
+  if (!ani.formBatch) {
+    Object.assign(ani, draftRules(ani, changes))
+    reflectRules(ani)
+    return
+  }
+  const request = ++sequence
+  loading.value = true
+  try {
+    const response = await http.downloadRules({id: ani.id, formBatch: ani.formBatch,
+      ruleRevision: ani.ruleRevision, changes})
+    const {submitted, conflict, ...rules} = response.data
+    if (request !== sequence) return
+    if (!conflict && ani.ruleRevision !== rules.ruleRevision) {
+      for (const row of data.value.items) {
+        if (['READY', 'CLAIMED'].includes(row.qbStatus)) row.qbStatus = 'CANCELLED'
+      }
+    }
+    Object.assign(ani, rules)
+    reflectRules(ani, submitted)
+    if (conflict) {
+      selection.value.clear()
+      error.value = '禁令版本冲突，整批未保存。已刷新最新规则，请重新选择'
+    } else {
+      const related = submitted.filter(task => changes.some(c => scope === 'EPISODE'
+          ? c.logicalEpisode === task.logicalEpisode : c.infoHash === task.infoHash))
+      const pending = related.some(task => ['UNKNOWN', 'INTENT'].includes(task.status))
+      ElMessage.success(pending ? '禁令已保存，已有提交待确认' : related.length
+          ? '禁令已保存，已提交的任务保持不变' : '禁令已保存')
+    }
+  } catch {
+    if (request === sequence) error.value = '禁令保存失败，已保留原状态。请刷新核对后重试'
+  } finally {
+    if (request === sequence) loading.value = false
+  }
 }
 function copy(value) {
   const input = document.createElement('textarea')

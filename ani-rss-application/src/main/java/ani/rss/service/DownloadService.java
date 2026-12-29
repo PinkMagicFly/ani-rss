@@ -5,7 +5,6 @@ import ani.rss.state.DownloadJournal;
 import ani.rss.state.StateStore;
 import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.FileUtils;
-import ani.rss.commons.GsonStatic;
 import ani.rss.commons.PinyinUtils;
 import ani.rss.entity.*;
 import ani.rss.enums.NotificationStatusEnum;
@@ -24,7 +23,6 @@ import cn.hutool.core.util.ObjectUtil;
 import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.extra.spring.SpringUtil;
-import cn.hutool.json.JSONUtil;
 import jakarta.annotation.Resource;
 import lombok.Synchronized;
 import lombok.extern.slf4j.Slf4j;
@@ -85,6 +83,7 @@ public class DownloadService {
         String title = ani.getTitle();
         List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
 
+        DownloadJournal.reconcile(ani, torrentsInfos);
         long count = torrentsInfos
                 .stream()
                 .filter(it -> {
@@ -115,7 +114,6 @@ public class DownloadService {
             mainItems = new ArrayList<>();
         }
         boolean subgroupChanged = refreshAniSubgroup(ani, mainItems);
-        ItemsUtil.omit(ani);
         log.debug("{} 主RSS共 {} 个", title, mainItems.size());
 
         List<Item> checkedItems = new ArrayList<>(mainItems);
@@ -162,6 +160,7 @@ public class DownloadService {
             AniUtil.sync();
         }
 
+        ItemsUtil.omit(ani, checkedItems);
         // Legacy markers are evidence only. Completion requires per-episode verification.
         return new DownloadAniResult(checkedItems.size(), addedCount);
     }
@@ -179,26 +178,15 @@ public class DownloadService {
         Integer delayedDownload = config.getDelayedDownload();
         Boolean downloadNew = ani.getDownloadNew();
 
-        ItemsUtil.procrastinating(ani, items);
-
         boolean sync = false;
         int addedCount = 0;
 
-        for (Item item : items) {
-            log.debug(JSONUtil.formatJsonStr(GsonStatic.toJson(item)));
+        List<Item> eligible = items.stream().filter(item -> DownloadJournal.permits(ani, item, true)).toList();
+        ItemsUtil.procrastinating(ani, eligible);
+        for (Item item : ItemsUtil.preferMandarinItems(eligible)) {
+            if (TorrentUtil.hasEpisodeMarker(ani, item) || !DownloadJournal.permits(ani, item, true)) continue;
             String reName = item.getReName();
-            File torrentFile = TorrentUtil.getTorrent(ani, item);
-            String hash = FileUtil.mainName(torrentFile)
-                    .trim().toLowerCase();
-
-            if (TorrentUtil.exists(ani, item)) {
-                continue;
-            }
-
-            if (DownloadJournal.blocked(ani, item)) {
-                log.debug("已被禁止下载: {}", reName);
-                continue;
-            }
+            String hash = item.getInfoHash();
 
             if (downloadNew) {
                 Item newItem = items.get(items.size() - 1);
@@ -211,7 +199,7 @@ public class DownloadService {
                     if (!pubDateFormat.equals(newPubDateFormat)) {
                         continue;
                     }
-                } else if (item != newItem) {
+                } else if (!item.getEpisode().equals(newItem.getEpisode())) {
                     continue;
                 }
             }
@@ -227,7 +215,7 @@ public class DownloadService {
 
             if (torrentsInfos
                     .stream()
-                    .anyMatch(torrentsInfo -> torrentsInfo.getHash().equals(hash))) {
+                    .anyMatch(torrentsInfo -> torrentsInfo.getHash().equalsIgnoreCase(hash))) {
                 continue;
             }
 
@@ -242,7 +230,7 @@ public class DownloadService {
 
             File saveTorrent = TorrentUtil.saveTorrent(ani, item);
 
-            if (!saveTorrent.exists()) {
+            if (saveTorrent == null || !saveTorrent.isFile()) {
                 continue;
             }
 
@@ -429,32 +417,12 @@ public class DownloadService {
         if (!master) {
             text = StrFormatter.format("(备用RSS) {}", text);
         }
-        StateStore store = DownloadJournal.store();
-        StateStore.Claim claim = null;
-        try {
-            Optional<StateStore.Claim> acquired = DownloadJournal.begin(store, ani, item, savePath);
-            if (acquired.isEmpty()) return false;
-            claim = acquired.get();
-            if (!store.intent(claim, System.currentTimeMillis())) return false;
-            if (!TorrentUtil.DOWNLOAD.download(ani, item, savePath, torrentFile, ova)) {
-                store.uncertain(claim, "QB_UNCONFIRMED");
-                return false;
-            }
-            if (!store.accepted(claim, item.getInfoHash(), System.currentTimeMillis())) return false;
-        } catch (Exception e) {
-            // Do not delete the evidence or blindly retry a request that may have reached qB.
-            if (claim != null) {
-                try {
-                    store.uncertain(claim, "QB_UNCONFIRMED");
-                } catch (SQLException ignored) {
-                    // An expired INTENT also recovers to UNKNOWN.
-                }
-            }
-            log.warn("下载未提交或接单待核对 {}", e.getClass().getSimpleName());
-            return false;
-        }
+        if (!DownloadJournal.permits(ani, item, false)
+                || !TorrentUtil.DOWNLOAD.download(ani, item, savePath, torrentFile, ova)) return false;
+        TorrentUtil.touchEpisodeMarker(ani, item);
         NotificationUtil.send(ConfigUtil.CONFIG, ani, text, NotificationStatusEnum.DOWNLOAD_START);
-        Activity.submit(() -> eagerStartAddedTorrent(torrentFile, name));
+        if (Boolean.TRUE.equals(ConfigUtil.CONFIG.getRename()))
+            Activity.submit(() -> eagerStartAddedTorrent(torrentFile, name));
         return true;
     }
 
@@ -741,7 +709,7 @@ public class DownloadService {
         return getDownloadPath(ani, config, false);
     }
 
-    String getDownloadPath(Ani ani, Config config, boolean preview) {
+    public String getDownloadPath(Ani ani, Config config, boolean preview) {
         Boolean customDownloadPath = ani.getCustomDownloadPath();
         String aniDownloadPath = ani.getDownloadPath();
         Boolean ova = ani.getOva();
@@ -909,7 +877,6 @@ public class DownloadService {
                 if (!sameEpisode) {
                     continue;
                 }
-                TorrentUtil.saveTorrent(ani, item);
                 return true;
             }
         }
@@ -971,8 +938,6 @@ public class DownloadService {
                     }
                     return season == Integer.parseInt(seasonStr) && episode == Double.parseDouble(episodeStr);
                 })) {
-            // 保存 torrent 下次只校验 torrent 是否存在 ， 可以将config设置到固态硬盘，防止一直唤醒机械硬盘
-            TorrentUtil.saveTorrent(ani, item);
             return true;
         }
         return false;
@@ -990,7 +955,8 @@ public class DownloadService {
         if (StrUtil.isBlank(name) || StrUtil.isBlank(seasonEpisodeToken)) {
             return false;
         }
-        return name.toUpperCase().contains(seasonEpisodeToken.toUpperCase());
+        return java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(seasonEpisodeToken.toUpperCase())
+                + "(?![0-9]|[.][0-9])").matcher(name.toUpperCase()).find();
     }
 
     private boolean sameEpisodeName(Boolean ova, Integer season, Double episode, String reName, String name) {

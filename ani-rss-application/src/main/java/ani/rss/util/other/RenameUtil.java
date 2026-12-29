@@ -164,7 +164,7 @@ public class RenameUtil {
         return !Ani.OFFSET_SCOPE_RENAME.equals(offsetScope);
     }
 
-    private static String getSeasonEpisodeToken(int season, double episode) {
+    public static String getSeasonEpisodeToken(int season, double episode) {
         String episodeFormat = String.format("%02d", (int) episode);
         if (ItemsUtil.is5(episode)) {
             episodeFormat = episodeFormat + ".5";

@@ -8,6 +8,7 @@ import ani.rss.download.BaseDownload;
 import ani.rss.entity.*;
 import ani.rss.service.TaskService;
 import ani.rss.state.LocalFiles;
+import ani.rss.state.DownloadRules;
 import ani.rss.util.basic.LogUtil;
 import ani.rss.util.other.AniUtil;
 import ani.rss.util.other.ConfigUtil;
@@ -54,10 +55,15 @@ class ImportTests {
             assertEquals(3, AniUtil.ANI_LIST.size());
             var current = AniUtil.ANI_LIST.get(0);
             var stale = copy(current);
-            var edited = copy(current);
-            edited.getTorrentBans().add(new TorrentBan("ABC", List.of("item")));
+            var change = new DownloadRules.Change(DownloadRules.Scope.TORRENT, DownloadRules.Action.BAN,
+                    null, null, "A".repeat(40), List.of("item"));
+            var request = new DownloadRules.Request(current.getId(), current.getFormBatch(), 0L, List.of(change));
+            assertEquals(1L, new AniController().downloadRules(request).getData().ruleRevision());
             Global.REQUEST.set(new MockHttpServletRequest());
+            var edited = copy(current);
+            edited.getTorrentBans().clear();
             assertEquals(200, new AniController().setAni(edited).getCode());
+            assertEquals(1, current.getTorrentBans().size());
             assertThrows(IllegalArgumentException.class, () -> new AniController().setAni(stale));
             ConfigUtil.CONFIG.setConfigBackup(true);
             ConfigUtil.sync();
@@ -67,7 +73,7 @@ class ImportTests {
                 var zip = new MockMultipartFile("file", "daily.zip", "application/zip", Files.readAllBytes(backup));
                 assertEquals(200, controller.importConfig(zip).getCode());
             }
-            assertEquals("abc", AniUtil.ANI_LIST.get(0).getTorrentBans().get(0).infoHash());
+            assertEquals("a".repeat(40), AniUtil.ANI_LIST.get(0).getTorrentBans().get(0).infoHash());
             assertTrue(local.calls().isEmpty());
             verifyNoInteractions(tasks);
             TaskService.LOOP.set(true);

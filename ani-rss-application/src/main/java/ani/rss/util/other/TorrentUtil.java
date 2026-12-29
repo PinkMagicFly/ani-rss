@@ -1,6 +1,8 @@
 package ani.rss.util.other;
 
 import ani.rss.state.LocalFiles;
+import ani.rss.state.DownloadJournal;
+import ani.rss.state.TorrentIdentity;
 import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.FileUtils;
 import ani.rss.commons.PinyinUtils;
@@ -24,6 +26,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.eclipse.bittorrent.TorrentFile;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.List;
 import java.util.Objects;
 
@@ -89,14 +95,10 @@ public class TorrentUtil {
      * @return
      */
     public static File getTorrent(Ani ani, Item item) {
-        String infoHash = item.getInfoHash();
-        File torrents = getTorrentDir(ani);
-        String torrent = item.getTorrent();
-        if (ReUtil.contains(StringEnum.MAGNET_REG, torrent)
-                || ReUtil.contains(StringEnum.ED2K_REG, torrent)) {
-            return new File(torrents + "/" + infoHash + ".txt");
-        }
-        return new File(torrents + "/" + infoHash + ".torrent");
+        String hash = TorrentIdentity.hash(item.getInfoHash());
+        if (hash == null) throw new IllegalArgumentException("种子身份待核对");
+        boolean magnet = item.getTorrent().toLowerCase(Locale.ROOT).startsWith("magnet:?");
+        return new File(getTorrentDir(ani), hash + (magnet ? ".txt" : ".torrent"));
     }
 
     public static String getSeasonEpisodeToken(Item item) {
@@ -123,11 +125,7 @@ public class TorrentUtil {
         return new File(getTorrentDir(ani), token.toUpperCase() + ".episode");
     }
 
-    public static boolean exists(Ani ani, Item item) {
-        File torrent = getTorrent(ani, item);
-        if (torrent.exists()) {
-            return true;
-        }
+    public static boolean hasEpisodeMarker(Ani ani, Item item) {
         File marker = getEpisodeMarker(ani, item);
         return Objects.nonNull(marker) && marker.exists();
     }
@@ -148,57 +146,60 @@ public class TorrentUtil {
      * @param item
      */
     public static File saveTorrent(Ani ani, Item item) {
-        synchronized (LocalFiles.class) {
-            String torrent = item.getTorrent();
-            String reName = item.getReName();
-
-            log.info("下载种子 {}", reName);
-            File saveTorrentFile = getTorrent(ani, item);
-            if (saveTorrentFile.exists()) {
-                touchEpisodeMarker(ani, item);
-                return saveTorrentFile;
+        File temporary = null;
+        try {
+            if (!DownloadJournal.permits(ani, item, true)) return null;
+            String link = item.getTorrent().trim();
+            String hash = TorrentIdentity.hash(item.getInfoHash());
+            File cached = hash == null ? null : getTorrent(ani, item);
+            if (cached != null && cached.isFile()) {
+                if (!hash.equals(payloadHash(cached))) return null;
+                return DownloadJournal.resolved(ani, item) ? cached : null;
             }
-
-            try {
-                if (ReUtil.contains(StringEnum.MAGNET_REG, torrent)) {
-                    FileUtil.writeUtf8String(torrent, saveTorrentFile);
-                    touchEpisodeMarker(ani, item);
-                    log.info("种子下载完成 {}", reName);
-                    return saveTorrentFile;
-                }
-
-                if (ReUtil.contains(StringEnum.ED2K_REG, torrent)) {
-                    FileUtil.writeUtf8String(torrent, saveTorrentFile);
-                    touchEpisodeMarker(ani, item);
-                    log.info("种子下载完成 {}", reName);
-                    return saveTorrentFile;
-                }
-
-                return HttpReq.get(torrent)
-                        .thenFunction(res -> {
-                            int status = res.getStatus();
-                            if (status == 404) {
-                                // 如果为 404 则写入空文件 已在 getMagnet 处理过
-                                FileUtil.writeUtf8String("", saveTorrentFile);
-                                touchEpisodeMarker(ani, item);
-                                log.info("种子下载完成 {}", reName);
-                                return saveTorrentFile;
-                            }
-                            HttpReq.assertStatus(res);
-                            FileUtil.writeFromStream(res.bodyStream(), saveTorrentFile, true);
-                            touchEpisodeMarker(ani, item);
-                            log.info("种子下载完成 {}", reName);
-                            return saveTorrentFile;
-                        });
-            } catch (Exception e) {
-                String message = ExceptionUtils.getMessage(e);
-                log.error("下载种子时出现问题 {}", message);
-                log.error(message, e);
-                // 种子未下载异常，删除
-                FileUtil.del(saveTorrentFile);
+            boolean magnet = link.toLowerCase(Locale.ROOT).startsWith("magnet:?");
+            if (magnet) {
+                hash = magnetHash(link);
+            } else {
+                if (!link.matches("(?i)https?://.+")) return null;
+                temporary = File.createTempFile("ani-rss-", ".torrent");
+                File target = temporary;
+                HttpReq.get(link).then(response -> {
+                    HttpReq.assertStatus(response);
+                    FileUtil.writeFromStream(response.bodyStream(), target, true);
+                });
+                hash = payloadHash(temporary);
             }
-            return saveTorrentFile;
+            String declared = TorrentIdentity.hash(item.getInfoHash());
+            if (hash == null || declared != null && !declared.equals(hash)) return null;
+            item.setInfoHash(hash);
+            synchronized (AniUtil.class) {
+                if (!DownloadJournal.resolved(ani, item)) return null;
+                synchronized (LocalFiles.class) {
+                    File file = getTorrent(ani, item);
+                    if (!file.exists()) {
+                        if (magnet) Files.writeString(file.toPath(), link);
+                        else Files.copy(temporary.toPath(), file.toPath());
+                    }
+                    return file;
+                }
+            }
+        } catch (Exception e) {
+            log.warn("种子获取失败或身份待核对 {}", e.getClass().getSimpleName());
+            return null;
+        } finally {
+            if (temporary != null) FileUtil.del(temporary);
         }
+    }
+
+    public static String magnetHash(String link) {
+        if (!link.matches("(?i)magnet:[?]\\S+")) return null;
+        return TorrentIdentity.hash(link);
+    }
+
+    public static String payloadHash(File file) throws IOException {
+        if (file.getName().endsWith(".txt")) return magnetHash(Files.readString(file.toPath(), StandardCharsets.UTF_8).trim());
+        if (file.length() == 0) return null;
+        return TorrentIdentity.hash(new TorrentFile(file).getHexHash());
     }
 
     /**

@@ -1,6 +1,9 @@
 package ani.rss.util.other;
 
 import ani.rss.commons.CacheUtils;
+import ani.rss.state.SubscriptionRules;
+import ani.rss.state.DownloadJournal;
+import ani.rss.state.TorrentIdentity;
 import ani.rss.entity.Ani;
 import ani.rss.entity.Config;
 import ani.rss.entity.Item;
@@ -13,7 +16,6 @@ import cn.hutool.core.date.DatePattern;
 import cn.hutool.core.date.DateTime;
 import cn.hutool.core.date.DateUnit;
 import cn.hutool.core.date.DateUtil;
-import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.lang.Assert;
 import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.util.*;
@@ -99,6 +101,7 @@ public class ItemsUtil {
             String torrent = "";
             String length = "";
             String infoHash = "";
+            String guid = "";
 
             String size = "0MB";
 
@@ -120,20 +123,8 @@ public class ItemsUtil {
                             .map(Node::getNodeValue)
                             .filter(NumberUtil::isLong)
                             .orElse("1");
-
-                    if (ReUtil.contains(StringEnum.MAGNET_REG, torrent)) {
-                        infoHash = ReUtil.get(StringEnum.MAGNET_REG, torrent, 1);
-                    }
-                    if (ReUtil.contains(StringEnum.ED2K_REG, torrent)) {
-                        infoHash = ReUtil.get(StringEnum.ED2K_REG, torrent, 3);
-                    }
                 }
-
-                if ("guid".equals(itemChildNodeName)) {
-                    if (ReUtil.isMatch("^([a-z]|[0-9])+$", itemChild.getTextContent())) {
-                        infoHash = itemChild.getTextContent();
-                    }
-                }
+                if ("guid".equals(itemChildNodeName)) guid = itemChild.getTextContent().trim();
 
                 if ("nyaa:infoHash".equals(itemChildNodeName)) {
                     infoHash = itemChild.getTextContent();
@@ -168,7 +159,7 @@ public class ItemsUtil {
 
                 if (itemChildNodeName.equals("link")) {
                     String link = itemChild.getTextContent();
-                    if (!link.endsWith(".torrent")) {
+                    if (!link.toLowerCase(Locale.ROOT).matches(".*[.]torrent([?#].*)?|magnet:.*")) {
                         continue;
                     }
                     torrent = link;
@@ -180,9 +171,12 @@ public class ItemsUtil {
                 continue;
             }
 
-            if (StrUtil.isBlank(infoHash)) {
-                infoHash = FileUtil.mainName(torrent);
-            }
+            String hash = TorrentIdentity.hash(torrent);
+            if (hash == null) hash = TorrentIdentity.hash(infoHash);
+            if (hash == null) hash = TorrentIdentity.hash(guid);
+            String entry = !guid.isBlank() && TorrentIdentity.hash(guid) == null ? guid : torrent;
+            String entryId = hash == null || !entry.equals(torrent)
+                    ? "entry:" + SubscriptionRules.stable(ani.getSourceId(), entry) : null;
 
             try {
                 if (StrUtil.isNotBlank(length) && size.equals("0MB")) {
@@ -193,9 +187,6 @@ public class ItemsUtil {
                 log.warn(e.getMessage());
             }
 
-            infoHash = infoHash.toLowerCase();
-            infoHash = URLUtil.decode(infoHash);
-
             Item addNewItem = ObjectUtil.clone(newItem);
             String resolvedSubgroup = RssDownloadRuleUtil.resolveSubgroup(ani, itemTitle, newItem.getSubgroup());
 
@@ -204,7 +195,8 @@ public class ItemsUtil {
                     .setTitle(itemTitle)
                     .setReName(itemTitle)
                     .setTorrent(torrent)
-                    .setInfoHash(infoHash)
+                    .setInfoHash(hash)
+                    .setEntryId(entryId)
                     .setSize(size)
                     .setSubgroup(resolvedSubgroup)
                     .setPubDate(pubDate);
@@ -258,25 +250,13 @@ public class ItemsUtil {
                     }
                     return false;
                 }).toList();
-        // Preview keeps competing releases. Download preference still applies to the scheduler.
-        return new Feed(new ArrayList<>(preview ? items : preferMandarinItems(items)), rawCount);
+        // Keep alternatives until the scheduler has applied the latest bans.
+        return new Feed(new ArrayList<>(items), rawCount);
     }
 
-    private static List<Item> preferMandarinItems(List<Item> items) {
-        if (CollUtil.isEmpty(items)) {
-            return List.of();
-        }
-        Map<String, List<Item>> grouped = new LinkedHashMap<>();
-        for (Item item : items) {
-            grouped.computeIfAbsent(item.getEpisode().toString(), key -> new ArrayList<>()).add(item);
-        }
-        return grouped.values()
-                .stream()
-                .map(group -> group.stream()
-                        .filter(item -> isMandarinRelated(item.getTitle()))
-                        .findFirst()
-                        .orElse(group.get(0)))
-                .toList();
+    public static List<Item> preferMandarinItems(List<Item> items) {
+        return items.stream().sorted(Comparator.comparingDouble(Item::getEpisode)
+                .thenComparing(item -> !isMandarinRelated(item.getTitle()))).toList();
     }
 
     private static boolean isMandarinRelated(String title) {
@@ -360,7 +340,7 @@ public class ItemsUtil {
      *
      * @param ani
      */
-    public static synchronized void omit(Ani ani) {
+    public static synchronized void omit(Ani ani, List<Item> checked) {
         Config config = ConfigUtil.CONFIG;
         List<Integer> list = omitList(ani);
 
@@ -380,6 +360,10 @@ public class ItemsUtil {
         ArrayList<String> sList = new ArrayList<>();
 
         for (Integer ep : list) {
+            var candidates = checked.stream().filter(item -> SubscriptionRules.logical(item) == ep).toList();
+            if (ani.getEpisodeBans().contains(ep.doubleValue()) || ani.getNotDownload().contains(ep.doubleValue())
+                    || !candidates.isEmpty() && candidates.stream().noneMatch(item ->
+                    DownloadJournal.reason(ani, item) == DownloadJournal.Reason.ALLOW)) continue;
             String s = StrFormatter.format("缺少集数 {} S{}E{}", title, String.format("%02d", season), String.format("%02d", ep));
             String key = StrFormatter.format("omit:{}:ep-{}", id, ep);
             if (CacheUtils.containsKey(key)) {

@@ -1,6 +1,6 @@
 # 02 本地状态、旧配置转换与恢复
 
-本包供 03–08 使用。仅在临时目录和断网测试容器中验证。部署前还需要后续预览、投递、上传、清理及迁移验收。
+本页记录 02 的存储格式及 04 的禁下与投递约定。仅在临时目录和隔离环境中验证。
 
 ## 数据所有权
 
@@ -8,7 +8,7 @@
 
 - `config.v2.json` 保存全局设置。磁盘上只存 `uploadSettings`、`messageSettings` 两个数组，旧 API 的 `notificationConfigList` 在加载时组装。保留模板、重试、排序、路径、映射、凭据、事件和高级设置。废弃通知渠道与 Bangumi 账户密钥不写入新 JSON。原始副本仍含敏感字段。
 - `ani.v2.json` 的 `subscriptions` 保存订阅，`retiredIds` 保留已删订阅的 ID，允许历史记录继续引用。主源和备源分别持有 `sourceId`。缺失时根据订阅 ID、来源角色和备源 URL 生成，再随对象保存。备源重排保持 ID。相同 URL 的多个无 ID 备源需要先区分身份。
-- `notDownload` 继续按旧命名号解释，`torrentBans` 存储小写 hash 和别名。两个范围共用 `ruleRevision`。页面提交需带当前 `formBatch` 和修订号。规则变化递增修订，旧页面被拒绝。同名替换沿用原订阅 ID 和禁令。规则只有 JSON 一份。清缓存与任务重放不修改禁令。
+- `notDownload` 继续按旧命名号解释，`legacyOffsets` 记录旧命名号到逻辑号的可能偏移。`episodeBans` 保存新禁用的逻辑集号，`torrentBans` 存储小写 hash 和别名。两个范围共用 `ruleRevision`。页面提交需带当前 `formBatch` 和修订号。规则变化递增修订，旧页面被拒绝。同名替换沿用原订阅 ID 和禁令。规则只有 JSON 一份。清缓存与任务重放不修改禁令。
 - 每条订阅的 `upload` 和 `message` 独立。显式 false 保持关闭，缺失沿用旧默认并记录差异。多个同类启用渠道拒绝切换，保留停用条目。非 qBittorrent 下载器暂停自动投递。旧 `database.db` 仍是重命名缓存。
 
 ### 脱敏片段
@@ -36,7 +36,7 @@
 
 ```json
 {"schemaVersion":1,"batchId":"<批次>","retiredIds":[],"subscriptions":[
-  {"id":"sample-series","sourceId":"<主源>","title":"Orbit","season":2,"url":"http://fixture.invalid/rss/main","offset":-27,"offsetScope":"BOTH","notDownload":[1],"torrentBans":[],"ruleRevision":0,"upload":false,"message":false}
+  {"id":"sample-series","sourceId":"<主源>","title":"Orbit","season":2,"url":"http://fixture.invalid/rss/main","offset":-27,"offsetScope":"BOTH","notDownload":[1],"legacyOffsets":[0],"episodeBans":[],"torrentBans":[],"ruleRevision":0,"upload":false,"message":false}
 ]}
 ```
 
@@ -56,7 +56,37 @@
 1. `enqueue` 重放同事件返回原任务，沿用首次目标路径，不覆盖回执。到期 READY 才能进入 CLAIMED，领取时生成独立令牌，记录起始、租约和尝试次数。未写意图可 `release` 延后或 `cancelReady` 取消。过期 CLAIMED 回到 READY。
 2. 外部调用前用有效令牌写 INTENT。超时不明或意图过期进入 UNKNOWN，禁止自动重发。先核对本地证据与 qB 或复制 ID，再用 `reconcile` 记录外部 ID 和证据。接单后为 ACCEPTED，不能再次领取。
 3. 同步回执用 `complete`，已接单的异步回执用 `completeAccepted` 核对外部 ID。SUCCEEDED 必须有回执和时间。CANCELLED 和 SUCCEEDED 不再活跃。复制要提供保留到期时间，才能在到期后领取同文件同版本的清理任务。领取资格本身不授权删除，执行前仍须复核文件身份、相关附件及做种状态。
-4. 当前 RSS 提交用源号加该来源偏移作为季内逻辑号，使用 default 版本。03–04 还需处理映射冲突、无可靠 hash 的合并、所有入口的并发禁下和接单后写标记。05–06 接入逐文件复制与消息执行器、可靠回执、做种恢复和清理。旧时间扫描、通知后删除、按标记数量判完结均已停用。07–08 接入按源重试、逐集缺口与完结判定。
+4. 当前 RSS 提交用源号加该来源偏移作为季内逻辑号，使用 default 版本。04 的规则和投递入口见下节。05–06 接入逐文件复制与消息执行器、可靠回执、做种恢复和清理。旧时间扫描、通知后删除、按标记数量判完结均已停用。07–08 接入按源重试、逐集缺口与完结判定。
+
+## 04 预览禁下与投递
+
+既有订阅通过 `POST /api/downloadRules` 一次提交一批动作。前端以 `formBatch` 区分已保存订阅和已有 ID 的草稿。新草稿只随 `addAni` 保存。普通 `setAni` 不接受规则变更，版本过期时保留编辑内容并重取禁令。删除种子缓存和允许下载都不会触发投递。
+
+```json
+{"id":"sample-series","formBatch":"<当前批次>","ruleRevision":0,"changes":[
+  {"scope":"TORRENT","action":"BAN","infoHash":"3fb6ba0cff9ed82a689347f8d604f6dc63434fb6","aliases":["https://fixture.invalid/main/a.torrent"]},
+  {"scope":"EPISODE","action":"ALLOW","logicalEpisode":1,"episode":1}
+]}
+```
+
+- 返回最终规则、`ruleRevision`、`submitted` 和 `conflict`。空操作列表可重读。重复请求已满足目标时不递增版本。过期且有任一变更时整批拒绝，前端用返回的规则刷新，等待用户重新选择。跨批次表单必须重新打开。
+- 单种按订阅和 InfoHash 判定。支持十六进制、BTIH 磁链、可识别的种子 URL 和解析出的实际种子身份。缺少可靠 hash 时使用来源 ID 与 GUID 或链接生成的稳定标识，并保存链接别名。无歧义历史别名可用于预览。实际下载还会解析缓存或临时种子，身份冲突时暂停，解析命中临时禁令时合并身份并更新修订号。无 hash 的禁令未查明前，其余无法排除的候选也要等待。
+- 整集按源号加来源偏移计算，12.5 与 12 分开。旧 `notDownload` 同时保留原命名号和对应逻辑号。旧 EPISODE 范围遇到多种可能偏移会保留原规则并提示核对。允许整集只清相应整集限制，允许种子只清单种限制。
+
+### 07、08、10 的调用约定
+
+| 入口 | 判定和结果 |
+| --- | --- |
+| `addAni` 首次检查、`refreshAni`、`refreshAll`、定时和间隔 | 汇入 `DownloadService.downloadAni → downloadSource`，在偏好排序前筛选主备候选。备源仍需启用并通过订阅规则 |
+| 历史缓存、新种子、重试和后续 08 补集 | 用 `TorrentUtil.saveTorrent` 解析实物并复查，返回空则停止。经 `DownloadService.download` 进入 qB 适配器，禁止自行拼接添加请求或单独领取后发送 |
+| qB 适配器 | `DownloadJournal.begin` 复查后领取，查 qB，再由 `send` 在订阅写锁内复查、写 INTENT 并发送一次。确认轮询在锁外。当前沿用全局订阅写锁，添加请求等待响应时其他订阅的规则写入也会等待 |
+| `startCollection` | 解析原种子，核对 hash、历史归属、订阅 ID、标题和季、番剧链接及下载位置。有关联的整集限制同时检查合集映射和订阅偏移。归属冲突、无法排除受禁文件时停止。关联任务使用 COLLECTION 集类型，独立合集以 history 中的 COLLECTION_INTENT 防止未知结果重发 |
+
+`DownloadJournal.latest` 返回 ALLOW、EPISODE_BANNED、TORRENT_BANNED、IDENTITY_UNKNOWN、STALE 或 DISABLED。只有 ALLOW 可以实际提交。暂无法识别的候选可先解析元数据。规则变更令该订阅旧 DOWNLOAD 队列的 READY 和 CLAIMED 失效，后续允许的候选由正常调度重新选择。写盘失败保留原规则，已失效的未发任务也需重新选择。
+
+10 展示 INTENT 和 UNKNOWN 为「提交待确认」，ACCEPTED 为「已提交」。未知结果占位防重，后续 RSS 检查按 qB hash 与目标路径核对。明确拒绝记录为 CANCELLED，不推进进度。只有确认接单后才写 TV 集标记，缓存和标记都不能当作上传成功。禁令操作不撤回 qB 任务，也不删文件。
+
+回归入口为 `./docker/test-baseline.sh` 和 UI 目录的 `node --experimental-vm-modules test/preview.test.js`。模拟 qB 在领取后、响应核对前分别等待。断言先禁用时 ADD 为 0，先发出时显示待确认或已提交且未删除。覆盖旧表单、草稿、部分冲突、重载、清缓存、拒绝和未知结果。07、08 的独立调度和补集功能留到对应任务包。
 
 ## 快照和故障恢复
 

@@ -37,6 +37,9 @@ export let aniData = {
     "omit": true,
     "downloadNew": false,
     "notDownload": [],
+    "episodeBans": [],
+    "torrentBans": [],
+    "ruleRevision": 0,
     "tmdb": {
         "id": "0",
         "name": "",

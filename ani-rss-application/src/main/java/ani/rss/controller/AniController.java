@@ -1,6 +1,7 @@
 package ani.rss.controller;
 
 import ani.rss.state.Activity;
+import ani.rss.state.DownloadRules;
 import ani.rss.state.LocalFiles;
 import ani.rss.state.SubscriptionRules;
 import ani.rss.annotation.Auth;
@@ -90,7 +91,7 @@ public class AniController extends BaseController {
                 Config config = ConfigUtil.CONFIG;
                 Boolean replace = config.getReplace();
                 if (replace) {
-                    SubscriptionRules.preserve(first.get(), ani);
+                    DownloadRules.replace(first.get(), ani);
                     next.remove(first.get());
                     log.info("自动替换 {} 第{}季", title, season);
                 } else {
@@ -129,6 +130,14 @@ public class AniController extends BaseController {
 
             return Result.success("添加订阅成功");
         }
+    }
+
+    @Auth
+    @Operation(summary = "批量修改预览禁下规则")
+    @PostMapping("/downloadRules")
+    public Result<DownloadRules.Snapshot> downloadRules(@RequestBody DownloadRules.Request request)
+            throws java.sql.SQLException {
+        return Result.success(DownloadRules.update(request));
     }
 
     @Auth

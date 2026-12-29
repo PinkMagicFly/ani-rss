@@ -23,6 +23,9 @@ public class Ani implements Serializable {
     private String sourceId;
     private Long ruleRevision;
     private List<TorrentBan> torrentBans;
+    private List<Double> episodeBans;
+    // Legacy notDownload uses filename numbers. Freeze its possible logical mappings before edits.
+    private List<Integer> legacyOffsets;
 
     public static final String OFFSET_SCOPE_RENAME = "RENAME";
     public static final String OFFSET_SCOPE_EPISODE = "EPISODE";

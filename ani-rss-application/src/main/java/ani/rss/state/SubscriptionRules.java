@@ -1,6 +1,7 @@
 package ani.rss.state;
 
 import ani.rss.entity.Ani;
+import ani.rss.entity.Item;
 import ani.rss.entity.StandbyRss;
 import ani.rss.entity.TorrentBan;
 
@@ -48,6 +49,17 @@ public final class SubscriptionRules {
         for (Double n : ani.getNotDownload()) {
             if (n == null || !Double.isFinite(n)) throw new IllegalArgumentException("notDownload 无效");
         }
+        if (ani.getEpisodeBans() == null) ani.setEpisodeBans(new ArrayList<>());
+        if (ani.getEpisodeBans().stream().anyMatch(n -> n == null || !Double.isFinite(n)))
+            throw new IllegalArgumentException("逻辑集号无效");
+        if (ani.getLegacyOffsets() == null || ani.getLegacyOffsets().isEmpty()) {
+            Set<Integer> offsets = new LinkedHashSet<>();
+            if (Ani.OFFSET_SCOPE_EPISODE.equals(ani.getOffsetScope()) && !Boolean.TRUE.equals(ani.getOva())) {
+                offsets.add(Objects.requireNonNullElse(ani.getOffset(), 0));
+                for (StandbyRss rss : ani.getStandbyRssList()) offsets.add(rss.getOffset());
+            } else offsets.add(0);
+            ani.setLegacyOffsets(List.copyOf(offsets));
+        }
         List<TorrentBan> bans = new ArrayList<>();
         if (ani.getTorrentBans() != null) {
             for (TorrentBan ban : ani.getTorrentBans()) {
@@ -56,7 +68,10 @@ public final class SubscriptionRules {
                 if ((hash == null && aliases.isEmpty()) || aliases.stream().anyMatch(SubscriptionRules::missing)) {
                     throw new IllegalArgumentException("禁种规则缺少身份");
                 }
-                bans.add(new TorrentBan(hash, aliases));
+                String normalized = TorrentIdentity.hash(hash);
+                if (normalized == null) normalized = aliases.stream().map(TorrentIdentity::hash)
+                        .filter(Objects::nonNull).findFirst().orElse(null);
+                bans.add(new TorrentBan(normalized == null ? hash : normalized, aliases));
             }
         }
         ani.setTorrentBans(bans);
@@ -69,18 +84,29 @@ public final class SubscriptionRules {
                 || incoming.getNotDownload() == null || incoming.getTorrentBans() == null) {
             throw new IllegalArgumentException("订阅规则已更新或表单版本过旧，请刷新后重试");
         }
-        incoming.setId(current.getId()).setSourceId(current.getSourceId()).setFormBatch(current.getFormBatch());
-        initialize(incoming);
-        if (!current.getNotDownload().equals(incoming.getNotDownload())
-                || !current.getTorrentBans().equals(incoming.getTorrentBans())) {
-            incoming.setRuleRevision(Math.incrementExact(current.getRuleRevision()));
-        }
+        // An edit is never an explicit allow operation, even if a client copied the current revision.
+        preserve(current, incoming);
     }
 
     public static void preserve(Ani current, Ani incoming) {
         incoming.setId(current.getId()).setSourceId(current.getSourceId()).setFormBatch(current.getFormBatch())
                 .setNotDownload(current.getNotDownload()).setTorrentBans(current.getTorrentBans())
+                .setLegacyOffsets(current.getLegacyOffsets()).setEpisodeBans(current.getEpisodeBans())
                 .setRuleRevision(current.getRuleRevision());
         initialize(incoming);
+    }
+
+    public static double logical(Item item) {
+        return item.getSourceEpisode() + item.getOffsetSnapshot();
+    }
+
+    public static boolean legacyMatch(Ani ani, double legacy, double filename, double logical) {
+        return legacy == filename || ani.getLegacyOffsets().stream().anyMatch(offset -> legacy + offset == logical);
+    }
+
+    public static boolean episodeBanned(Ani ani, Item item) {
+        double logical = logical(item);
+        return ani.getEpisodeBans().contains(logical) || ani.getNotDownload().stream()
+                .anyMatch(n -> legacyMatch(ani, n, item.getEpisode(), logical));
     }
 }

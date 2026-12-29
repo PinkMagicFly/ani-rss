@@ -7,7 +7,7 @@ import {ref, computed, watch, reactive} from 'vue'
 import {compileScript, parse} from 'vue/compiler-sfc'
 
 // Compile the actual setup function. Only the listed imports exist in this context.
-async function preview(ani, previewAni, deleteTorrent) {
+async function preview(ani, previewAni, deleteTorrent, downloadRules) {
   const source = readFileSync(new URL('../src/home/Preview.vue', import.meta.url), 'utf8')
   const {descriptor} = parse(source)
   const {content} = compileScript(descriptor, {id: 'preview'})
@@ -17,7 +17,7 @@ async function preview(ani, previewAni, deleteTorrent) {
     ['vue', {ref, computed, watch}],
     ['element-plus', {ElMessage: {success() {}}}],
     ['@/other/Popconfirm.vue', {default: {}}],
-    ['@/js/http.js', {previewAni, deleteTorrent}]
+    ['@/js/http.js', {previewAni, deleteTorrent, downloadRules}]
   ])
   await component.link(name => {
     const exports = imports.get(name)
@@ -30,7 +30,7 @@ async function preview(ani, previewAni, deleteTorrent) {
   return component.namespace.default.setup({ani}, {expose() {}})
 }
 
-test('v1.8 预览按集禁下，选择同集另一种也能解除禁下', async () => {
+test('旧命名号整集禁下和新草稿逻辑集号均可独立解除', async () => {
   const [ani] = JSON.parse(readFileSync(new URL(
     '../../ani-rss-application/src/test/resources/v18/ani.v2.json', import.meta.url)))
   const first = {episode: 1, infoHash: 'a'.repeat(40), master: true}
@@ -50,12 +50,13 @@ test('v1.8 预览按集禁下，选择同集另一种也能解除禁下', async 
   const rows = view.showItems.value
   view.toggle(rows[0], true)
   view.toggle(rows[2], true)
-  view.notDownload()
-  assert.deepEqual([...ani.notDownload], [1, 12.5])
+  await view.changeRules('EPISODE', 'BAN')
+  assert.deepEqual([...ani.episodeBans], [1, 12.5])
   view.toggleAll(false)
   view.toggle(rows[1], true)
-  view.allowDownload()
-  assert.deepEqual([...ani.notDownload], [12.5])
+  await view.changeRules('EPISODE', 'ALLOW')
+  assert.deepEqual([...ani.notDownload], [])
+  assert.deepEqual([...ani.episodeBans], [12.5])
   assert.equal(calls, 1)
 })
 
@@ -89,13 +90,13 @@ test('联合预览按可见 rowId 批选，跨源同种只删除一次缓存', a
   assert.equal(view.selected.value.length, 1)
   view.sourceSelect.value = ''
   assert.equal(view.selected.value.length, 1)
-  view.allowDownload()
+  await view.changeRules('EPISODE', 'ALLOW')
   assert.deepEqual([...draft.notDownload], [])
   view.sourceSelect.value = alternate.sourceId
   assert.equal(view.selected.value.length, 0)
   view.toggleAll(true)
-  view.notDownload()
-  assert.deepEqual([...draft.notDownload], [1])
+  await view.changeRules('EPISODE', 'BAN')
+  assert.deepEqual([...draft.episodeBans], [1])
   await view.load()
   assert.equal(view.selected.value.length, 0)
 })
@@ -144,4 +145,65 @@ test('单源重试保留其余来源和排序', async () => {
   assert.deepEqual([...view.showItems.value].map(row => row.sourceId), [main.sourceId, alternate.sourceId, main.sourceId])
   assert.equal(view.selected.value.length, 0)
   assert.equal(view.data.value.sources[1].status, 'EMPTY')
+})
+
+test('有 ID 的新草稿不请求保存，同种联动且允许整集保留单种禁令', async () => {
+  const draft = reactive({id: 'new', ruleRevision: 0, notDownload: []})
+  let calls = 0
+  const view = await preview(draft, async () => ({data: orbit}), null, () => calls++)
+  await view.show()
+  const rows = view.data.value.items
+  view.toggle(rows[0], true)
+  await view.changeRules('TORRENT', 'BAN')
+  assert.deepEqual([...rows].map(r => r.torrentBanned), [true, true, false, false])
+  await view.changeRules('EPISODE', 'BAN')
+  assert.deepEqual([...rows].map(r => r.episodeBanned), [true, true, true, false])
+  await view.changeRules('EPISODE', 'ALLOW')
+  assert.equal(rows.some(r => r.episodeBanned), false)
+  assert.equal(rows[1].torrentBanned, true)
+  view.toggleAll(false)
+  view.toggle(rows[1], true)
+  await view.changeRules('TORRENT', 'ALLOW')
+  assert.equal(rows.some(r => r.torrentBanned), false)
+  assert.equal(calls, 0)
+})
+
+test('已保存订阅等待回执，失败不改状态，冲突更新整批并保留表单', async () => {
+  const ani = reactive({id: 'saved', formBatch: 'current', ruleRevision: 0, title: '未保存的标题'})
+  const requests = []
+  const view = await preview(ani, async () => ({data: structuredClone(orbit)}), null,
+    request => new Promise((resolve, reject) => requests.push({request, resolve, reject})))
+  await view.show()
+  const rows = view.data.value.items
+  view.toggle(rows[0], true)
+  const first = view.changeRules('TORRENT', 'BAN')
+  assert.equal(rows[0].torrentBanned, false)
+  assert.equal(requests[0].request.formBatch, 'current')
+  assert.equal(requests[0].request.changes[0].infoHash, main.items[0].infoHash)
+  requests[0].reject(new Error())
+  await first
+  assert.match(view.error.value, /保存失败/)
+  assert.equal(ani.ruleRevision, 0)
+  assert.equal(rows[0].torrentBanned, false)
+  const second = view.changeRules('TORRENT', 'BAN')
+  const snapshot = {...orbit.rules, ruleRevision: 1, submitted: [
+    {infoHash: rows[0].infoHash, logicalEpisode: 1, status: 'INTENT'}
+  ], torrentBans: [{infoHash: rows[0].infoHash, aliases: []}]}
+  requests[1].resolve({data: snapshot})
+  await second
+  assert.equal(rows[1].torrentBanned, true)
+  assert.equal(view.qbState(rows[1].qbStatus), '提交待确认')
+  assert.equal(ani.ruleRevision, 1)
+  view.toggle(rows[3], true)
+  const third = view.changeRules('EPISODE', 'ALLOW')
+  assert.equal(requests[2].request.ruleRevision, 1)
+  assert.equal(requests[2].request.changes.length, 2)
+  requests[2].resolve({data: {...snapshot, conflict: true, ruleRevision: 2, episodeBans: [12.5]}})
+  await third
+  assert.match(view.error.value, /冲突/)
+  assert.equal(ani.title, '未保存的标题')
+  assert.equal(ani.ruleRevision, 2)
+  assert.equal(rows[3].episodeBanned, true)
+  assert.equal(rows[1].torrentBanned, true)
+  assert.equal(view.selected.value.length, 0)
 })

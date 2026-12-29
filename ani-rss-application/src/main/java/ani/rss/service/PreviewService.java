@@ -6,6 +6,7 @@ import ani.rss.entity.Item;
 import ani.rss.entity.StandbyRss;
 import ani.rss.enums.StringEnum;
 import ani.rss.state.DownloadJournal;
+import ani.rss.state.TorrentIdentity;
 import ani.rss.state.StateStore;
 import ani.rss.state.SubscriptionRules;
 import ani.rss.util.other.*;
@@ -66,9 +67,33 @@ public final class PreviewService {
                 .sorted(Comparator.comparingDouble(Item::getLogicalEpisode))
                 .toList();
 
-        Ani saved = AniUtil.ANI_LIST.stream().filter(a -> a.getId().equals(subscriptionId)
-                && Objects.equals(a.getSeason(), ani.getSeason()) && Objects.equals(a.getOva(), ani.getOva()))
-                .findFirst().map(ObjectUtil::clone).orElse(null);
+        Ani current;
+        synchronized (AniUtil.class) {
+            current = AniUtil.ANI_LIST.stream().filter(a -> a.getId().equals(subscriptionId))
+                    .findFirst().map(ObjectUtil::clone).orElse(null);
+        }
+        Ani saved = current != null && Objects.equals(current.getSeason(), ani.getSeason())
+                && Objects.equals(current.getOva(), ani.getOva()) ? current : null;
+        Ani rules = current == null ? ani : current;
+        if (saved != null && items.stream().anyMatch(item -> item.getInfoHash() == null)) {
+            try {
+                Map<String, String> known = DownloadJournal.store().knownAliases(saved.getId());
+                for (Item item : items) {
+                    if (item.getInfoHash() == null)
+                        item.setInfoHash(TorrentIdentity.knownHash(TorrentIdentity.aliases(item), known));
+                }
+            } catch (SQLException ignored) {
+                // Keep the provisional identity and require verification at download time.
+            }
+        }
+        for (Item item : items) {
+            item.setEpisodeBanned(SubscriptionRules.episodeBanned(rules, item))
+                    .setTorrentBanned(TorrentIdentity.banned(rules.getTorrentBans(), item));
+            if (DownloadJournal.reason(rules, item) == DownloadJournal.Reason.IDENTITY_UNKNOWN)
+                item.setSkipReason("种子身份待核对");
+            if (item.getEpisodeBanned() && !rules.getNotDownload().isEmpty() && rules.getLegacyOffsets().size() > 1)
+                item.setSkipReason("旧命名号对应多个逻辑集，请核对");
+        }
         Set<String> cache = new HashSet<>();
         if (saved != null) {
             File dir = TorrentUtil.torrentDirectory(ConfigUtil.getConfigDir(), saved);
@@ -76,7 +101,12 @@ public final class PreviewService {
         }
         evidence(ani, saved != null, path, cache, items);
         List<Integer> missing = ItemsUtil.omitList(ani, cache);
-        return Map.of("downloadPath", path, "items", items, "sources", sources, "omitList", missing);
+        Map<String, Object> result = new HashMap<>(Map.of("downloadPath", path, "items", items,
+                "sources", sources, "omitList", missing));
+        if (current != null) result.put("rules", Map.of("ruleRevision", rules.getRuleRevision(),
+                "notDownload", rules.getNotDownload(), "legacyOffsets", rules.getLegacyOffsets(),
+                "episodeBans", rules.getEpisodeBans(), "torrentBans", rules.getTorrentBans()));
+        return result;
     }
 
     private static Source read(Ani ani, StandbyRss rss, boolean standbyAuto) {
@@ -94,10 +124,7 @@ public final class PreviewService {
                 String identity = validHash(hash) ? hash : item.getTorrent();
                 String row = id + ":" + stable(identity, String.valueOf(raw), String.valueOf(logical));
                 item.setRowId(row).setLogicalEpisode(logical).setAutoDownload(auto)
-                        .setMarkerEpisode(Ani.OFFSET_SCOPE_RENAME.equals(item.getScopeSnapshot()) ? raw : logical)
-                        .setEpisodeBanned(ani.getNotDownload().contains(item.getEpisode()))
-                        .setTorrentBanned(ani.getTorrentBans().stream().anyMatch(ban ->
-                                hash.equalsIgnoreCase(ban.infoHash()) || ban.aliases().contains(item.getTorrent())));
+                        .setMarkerEpisode(Ani.OFFSET_SCOPE_RENAME.equals(item.getScopeSnapshot()) ? raw : logical);
                 rows.putIfAbsent(row, item);
             }
             String status = !rows.isEmpty() ? "SUCCESS" : feed.rawCount() == 0 ? "EMPTY" : "FILTERED";
@@ -115,7 +142,7 @@ public final class PreviewService {
     }
 
     private static boolean validHash(String hash) {
-        return hash != null && hash.matches("[a-f0-9]{40}|[a-f0-9]{64}");
+        return TorrentIdentity.hash(hash) != null;
     }
 
     private static final Pattern EPISODE = Pattern.compile(StringEnum.SEASON_REG + "(?![0-9]|[.][0-9])");
@@ -139,6 +166,11 @@ public final class PreviewService {
                 // An unavailable journal must not be reported as an empty one.
             }
         }
+        Map<String, String> submitted = new HashMap<>();
+        if (journal != null) journal.forEach((key, state) -> {
+            if (Set.of("ACCEPTED", "SUCCEEDED", "UNKNOWN", "INTENT").contains(state.download()))
+                submitted.put(key.hash(), state.download());
+        });
         Set<String> banned = new HashSet<>();
         for (Item item : items) {
             if (item.getTorrentBanned() && validHash(item.getInfoHash())) banned.add(item.getInfoHash());
@@ -153,7 +185,7 @@ public final class PreviewService {
             if (saved) item.setCached(cached).setHistoryMarker(marker);
             if (journal != null) {
                 var state = journal.get(new StateStore.PreviewKey(item.getLogicalEpisode(), hash));
-                item.setQbStatus(state == null ? "NONE" : state.download())
+                item.setQbStatus(submitted.getOrDefault(hash, state == null ? "NONE" : state.download()))
                         .setUploadStatus(state == null ? "NONE" : state.upload());
             }
         }

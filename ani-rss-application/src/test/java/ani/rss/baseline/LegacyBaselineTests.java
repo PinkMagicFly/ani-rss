@@ -12,6 +12,16 @@ import ani.rss.service.DownloadService;
 import ani.rss.service.PreviewService.Source;
 import ani.rss.state.DownloadJournal;
 import ani.rss.state.StateStore;
+import ani.rss.state.Activity;
+import ani.rss.state.DownloadRules.*;
+import ani.rss.state.TorrentIdentity;
+import ani.rss.controller.CollectionController;
+import ani.rss.dto.IdDTO;
+import ani.rss.task.RssTask;
+import cn.hutool.extra.spring.SpringUtil;
+import ani.rss.entity.CollectionInfo;
+import java.util.concurrent.*;
+import java.util.Base64;
 import ani.rss.entity.TorrentBan;
 import ani.rss.entity.RssDownloadRuleTemplate;
 import ani.rss.controller.TorrentController;
@@ -263,7 +273,7 @@ class LegacyBaselineTests {
     }
 
     @Test
-    void markerAlreadyExistsAtAddAndCountsWhileQbIsStillDownloading() throws IOException {
+    void markerOnlyAfterConfirmedAddWhileQbIsStillDownloading() throws IOException {
         CONFIG.setSkip5(true);
         series.getNotDownload().clear();
         assertTrue(TorrentUtil.DOWNLOAD.login(true, CONFIG));
@@ -280,7 +290,7 @@ class LegacyBaselineTests {
         };
 
         assertEquals(new DownloadService.DownloadAniResult(1, 1), downloads.downloadAni(series));
-        assertTrue(seenAtAdd.get());
+        assertFalse(seenAtAdd.get());
         assertEquals(0, Files.size(marker));
         var task = TorrentUtil.DOWNLOAD.getTorrentsInfos().get(0);
         assertEquals(TorrentsInfo.State.downloading, task.getState());
@@ -289,8 +299,293 @@ class LegacyBaselineTests {
         assertFalse(Files.exists(Path.of(downloads.getDownloadPath(series))));
         var torrent = new TorrentFile(TorrentUtil.getTorrent(series, first));
         assertEquals(first.getInfoHash(), torrent.getHexHash().toLowerCase());
-        assertEquals(Map.of("POST /api/v2/auth/login", 1, INFO, 4, ADD, 1,
+        assertEquals(Map.of("POST /api/v2/auth/login", 1, INFO, 5, ADD, 1,
                 "GET /rss/main", 2, "GET /main/" + first.getInfoHash() + ".torrent", 1), local.calls());
+    }
+
+    private Snapshot update(long revision, Change... changes) throws Exception {
+        var request = new Request(series.getId(), series.getFormBatch(), revision, List.of(changes));
+        return new AniController().downloadRules(request).getData();
+    }
+
+    private Change torrent(Item item, Action action) {
+        return new Change(Scope.TORRENT, action, null, null, item.getInfoHash(), TorrentIdentity.aliases(item));
+    }
+
+    private Change episode(double logical, Action action) {
+        return new Change(Scope.EPISODE, action, logical, logical, null, List.of());
+    }
+
+    private String receipt(Item item) {
+        return """
+                [{"tags":"ani-rss","hash":"%s","name":"Orbit","save_path":"/downloads",
+                  "state":"downloading","completed":0,"size":7}]
+                """.formatted(item.getInfoHash());
+    }
+
+    @Test
+    void twoScopesStaleBatchAndReload() throws Exception {
+        var first = rows(preview(series, null));
+        assertEquals(3, first.stream().filter(Item::getEpisodeBanned).count());
+        update(0, episode(1, Action.ALLOW));
+        Ani stale = ObjectUtil.clone(series);
+        Change ban = torrent(first.get(0), Action.BAN);
+        assertEquals(2, update(1, ban).ruleRevision());
+        assertFalse(update(1, ban).conflict());
+        var conflict = update(1, ban, episode(12.5, Action.BAN));
+        assertTrue(conflict.conflict());
+        assertTrue(conflict.episodeBans().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> new AniController().setAni(stale));
+        var state = rows(preview(stale, null));
+        assertEquals(List.of(true, true, false, false), state.stream().map(Item::getTorrentBanned).toList());
+        update(2, episode(1, Action.BAN), episode(12.5, Action.BAN));
+        assertEquals(4, rows(preview(series, null)).stream().filter(Item::getEpisodeBanned).count());
+        update(3, episode(1, Action.ALLOW));
+        assertEquals(List.of(true, true, false, true), rows(preview(series, null)).stream()
+                .map(i -> i.getTorrentBanned() || i.getEpisodeBanned()).toList());
+        String hash = first.get(0).getInfoHash();
+        Files.createFile(TorrentUtil.getTorrentDir(series).toPath().resolve(hash + ".torrent"));
+        new TorrentController().deleteTorrent(series.getId(), hash);
+        series.setTitle("Renamed").setOffset(-26);
+        java.util.Collections.reverse(series.getStandbyRssList());
+        AniUtil.sync();
+        AniUtil.load();
+        series = AniUtil.ANI_LIST.get(0);
+        assertEquals(2, rows(preview(series, null)).stream().filter(Item::getTorrentBanned).count());
+        assertTrue(update(4, torrent(first.get(1), Action.ALLOW)).torrentBans().isEmpty());
+        assertFalse(local.calls().containsKey(ADD));
+    }
+
+    @Test
+    void missingHashResolvesAndBlocksAliasesBeforeCaching() throws Exception {
+        update(0, episode(1, Action.ALLOW));
+        var items = rows(preview(series, null));
+        var item = items.get(0);
+        String hash = item.getInfoHash();
+        assertEquals(hash, TorrentIdentity.hash("MAGNET:?dn=name&xt=urn%3Abtih%3A" + hash.toUpperCase()));
+        assertEquals(hash, TorrentIdentity.hash("https://mirror.invalid/" + hash.toUpperCase() + ".torrent?x=1"));
+        assertNull(TorrentIdentity.hash("guess.torrent"));
+        var provisional = new Change(Scope.TORRENT, Action.BAN, null, null, null, List.of("entry:abc", "old-link"));
+        update(1, provisional);
+        assertEquals(DownloadJournal.Reason.IDENTITY_UNKNOWN, DownloadJournal.reason(series, items.get(2)));
+        item.setInfoHash(null).setEntryId("entry:abc");
+        assertNull(TorrentUtil.saveTorrent(series, item));
+        assertEquals(hash, series.getTorrentBans().get(0).infoHash());
+        assertFalse(TorrentUtil.getTorrent(series, item).exists());
+        assertEquals(DownloadJournal.Reason.TORRENT_BANNED, DownloadJournal.reason(series, items.get(1)));
+        assertEquals(DownloadJournal.Reason.ALLOW, DownloadJournal.reason(series, items.get(2)));
+        assertFalse(local.calls().containsKey(ADD));
+    }
+
+    @Test
+    void blockedMainAndMirrorAllowOnlyAlternate() throws Exception {
+        CONFIG.setSkip5(true);
+        var items = rows(preview(series, null));
+        update(0, episode(1, Action.ALLOW), torrent(items.get(0), Action.BAN));
+        assertTrue(TorrentUtil.DOWNLOAD.login(true, CONFIG));
+        local.onAdd = () -> local.torrents = receipt(items.get(2));
+        assertEquals(1, downloads.downloadAni(series).addedCount());
+        assertEquals(1, local.calls().get(ADD));
+        assertTrue(local.calls().keySet().stream().noneMatch(k -> k.contains("/main/") || k.contains("/mirror/")));
+        assertEquals(items.get(2).getInfoHash(), update(1).submitted().get(0).infoHash());
+    }
+
+    @Test
+    void disableAfterClaimBeforePostCancelsEvenWithOldCache() throws Exception {
+        update(0, episode(1, Action.ALLOW));
+        Item item = ItemsUtil.getItems(series).get(0);
+        var cached = TorrentUtil.saveTorrent(series, item);
+        assertNotNull(cached);
+        assertTrue(TorrentUtil.DOWNLOAD.login(true, CONFIG));
+        CountDownLatch atLookup = new CountDownLatch(1), resume = new CountDownLatch(1);
+        local.onLookup = () -> {
+            atLookup.countDown();
+            try { assertTrue(resume.await(10, TimeUnit.SECONDS)); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+        };
+        var worker = CompletableFuture.supplyAsync(() -> {
+            try (var mock = mockStatic(ConfigUtil.class, CALLS_REAL_METHODS)) {
+                mock.when(ConfigUtil::getConfigDir).thenReturn(temp.toFile());
+                return TorrentUtil.DOWNLOAD.download(ObjectUtil.clone(series), item, "/downloads", cached, false);
+            }
+        });
+        try {
+            assertTrue(atLookup.await(10, TimeUnit.SECONDS));
+            assertEquals("CLAIMED", rows(preview(series, null)).get(0).getQbStatus());
+            assertTrue(update(1, torrent(item, Action.BAN)).submitted().isEmpty());
+            assertEquals("CANCELLED", rows(preview(series, null)).get(0).getQbStatus());
+        } finally {
+            resume.countDown();
+        }
+        assertFalse(worker.get(10, TimeUnit.SECONDS));
+        assertFalse(TorrentUtil.DOWNLOAD.download(series, item, "/downloads", cached, false));
+        assertFalse(local.calls().containsKey(ADD));
+        assertFalse(TorrentUtil.getEpisodeMarker(series, item).exists());
+        update(2, torrent(item, Action.ALLOW));
+        assertFalse(local.calls().containsKey(ADD));
+        local.onAdd = () -> local.torrents = receipt(item);
+        assertTrue(downloads.download(series, item, "/downloads", cached));
+        assertEquals("ACCEPTED", update(3, torrent(item, Action.BAN)).submitted().get(0).status());
+        assertEquals(1, local.calls().get(ADD));
+        assertTrue(local.calls().keySet().stream().noneMatch(k -> k.contains("delete")));
+    }
+
+    @Test
+    void rejectedAndUnconfirmedAddsDoNotAdvanceOrResend() throws Exception {
+        update(0, episode(1, Action.ALLOW));
+        Item item = ItemsUtil.getItems(series).get(0);
+        var cached = TorrentUtil.saveTorrent(series, item);
+        assertTrue(TorrentUtil.DOWNLOAD.login(true, CONFIG));
+        local.addResponse = "Fails.";
+        assertFalse(downloads.download(series, item, "/downloads", cached));
+        assertTrue(update(1).submitted().isEmpty());
+        local.addResponse = "Ok.";
+        assertFalse(downloads.download(series, item, "/downloads", cached));
+        assertEquals("UNKNOWN", update(1).submitted().get(0).status());
+        assertFalse(downloads.download(series, item, "/downloads", cached));
+        assertEquals(2, local.calls().get(ADD));
+        assertFalse(TorrentUtil.getEpisodeMarker(series, item).exists());
+        local.torrents = receipt(item);
+        DownloadJournal.reconcile(series, TorrentUtil.DOWNLOAD.getTorrentsInfos());
+        assertEquals("ACCEPTED", update(1).submitted().get(0).status());
+        assertTrue(TorrentUtil.getEpisodeMarker(series, item).exists());
+    }
+
+    @Test
+    void creationManualRefreshAndScheduledEntryPointsRespectTheSameBan() throws Exception {
+        CONFIG.setSkip5(true);
+        var first = ItemsUtil.getItems(series).get(0);
+        var draft = ObjectUtil.clone(series).setId("added").setTitle("New Orbit").setFormBatch(null)
+                .setEnable(true).setNotDownload(List.of()).setStandbyRssList(List.of(series.getStandbyRssList().get(0)))
+                .setTorrentBans(List.of(new TorrentBan(first.getInfoHash(), List.of())));
+        var controller = new AniController();
+        ReflectionTestUtils.setField(controller, "downloadService", downloads);
+        try (var activity = mockStatic(Activity.class);
+             var spring = mockStatic(SpringUtil.class)) {
+            activity.when(() -> Activity.submit(org.mockito.ArgumentMatchers.any(Runnable.class)))
+                    .thenAnswer(invocation -> {
+                        invocation.getArgument(0, Runnable.class).run();
+                        return null;
+                    });
+            spring.when(() -> SpringUtil.getBean(DownloadService.class)).thenReturn(downloads);
+            assertEquals(200, controller.addAni(draft).getCode());
+            assertEquals(200, controller.refreshAni(new IdDTO().setId("added")).getCode());
+            assertEquals(200, controller.refreshAll().getCode());
+            draft.setLastRssCheckTime(0L);
+            RssTask.download(new AtomicBoolean(true));
+        }
+        assertEquals(4, local.calls().get("GET /rss/mirror"));
+        assertEquals(5, local.calls().get("GET /rss/main"));
+        assertFalse(local.calls().containsKey(ADD));
+        assertTrue(ItemsUtil.episodeMarkerNumbers(draft).isEmpty());
+    }
+
+    @Test
+    void pendingConfirmationIsVisibleAndNeverCancelled() throws Exception {
+        update(0, episode(1, Action.ALLOW));
+        Item item = ItemsUtil.getItems(series).get(0);
+        var cached = TorrentUtil.saveTorrent(series, item);
+        assertTrue(TorrentUtil.DOWNLOAD.login(true, CONFIG));
+        CountDownLatch pending = new CountDownLatch(1), release = new CountDownLatch(1);
+        local.onAdd = () -> {
+            local.torrents = receipt(item);
+            local.onLookup = () -> {
+                pending.countDown();
+                try { assertTrue(release.await(10, TimeUnit.SECONDS)); }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+            };
+        };
+        var worker = CompletableFuture.supplyAsync(() -> {
+            try (var mock = mockStatic(ConfigUtil.class, CALLS_REAL_METHODS)) {
+                mock.when(ConfigUtil::getConfigDir).thenReturn(temp.toFile());
+                return downloads.download(series, item, "/downloads", cached);
+            }
+        });
+        try {
+            assertTrue(pending.await(10, TimeUnit.SECONDS));
+            var snapshot = update(1, torrent(item, Action.BAN));
+            assertEquals("INTENT", snapshot.submitted().get(0).status());
+            assertFalse(TorrentUtil.getEpisodeMarker(series, item).exists());
+        } finally {
+            release.countDown();
+        }
+        assertTrue(worker.get(10, TimeUnit.SECONDS));
+        assertEquals("ACCEPTED", update(2).submitted().get(0).status());
+        assertTrue(TorrentUtil.getEpisodeMarker(series, item).exists());
+        assertEquals(1, local.calls().get(ADD));
+        assertTrue(local.calls().keySet().stream().noneMatch(k -> k.contains("delete")));
+    }
+
+    @Test
+    void draftHasNoOrphanRulesAndPersistsWithSubscription() throws Exception {
+        var draft = ObjectUtil.clone(series).setId("new-series").setSourceId(null).setFormBatch(null)
+                .setTitle("Draft Orbit").setNotDownload(List.of()).setEpisodeBans(List.of(12.5));
+        var item = rows(preview(draft, null)).get(0);
+        draft.setTorrentBans(List.of(new TorrentBan(item.getInfoHash().toUpperCase(), List.of(item.getTorrent()))));
+        assertEquals(2, rows(preview(draft, null)).stream().filter(Item::getTorrentBanned).count());
+        assertFalse(Files.readString(temp.resolve(AniUtil.FILE_NAME)).contains("new-series"));
+        try (var activity = mockStatic(Activity.class)) {
+            assertEquals(200, new AniController().addAni(draft).getCode());
+        }
+        AniUtil.load();
+        var saved = AniUtil.ANI_LIST.stream().filter(a -> "new-series".equals(a.getId())).findFirst().orElseThrow();
+        assertEquals(item.getInfoHash(), saved.getTorrentBans().get(0).infoHash());
+        assertEquals(List.of(12.5), saved.getEpisodeBans());
+        assertTrue(AniUtil.ANI_LIST.get(0).getTorrentBans().isEmpty());
+        assertFalse(local.calls().containsKey(ADD));
+    }
+
+    @Test
+    void failedSaveKeepsRulesAndRevision() throws Exception {
+        var before = Files.readString(temp.resolve(AniUtil.FILE_NAME));
+        Files.createFile(temp.resolve(".switch"));
+        assertThrows(java.io.UncheckedIOException.class, () -> update(0, episode(1, Action.ALLOW)));
+        assertEquals(0, series.getRuleRevision());
+        assertEquals(List.of(1.0), series.getNotDownload());
+        assertEquals(before, Files.readString(temp.resolve(AniUtil.FILE_NAME)));
+    }
+
+    @Test
+    void hashlessGuidSurvivesChangedLinkAndCannotHideBehindCache() throws Exception {
+        update(0, episode(1, Action.ALLOW));
+        var first = ItemsUtil.getItems(series).get(0);
+        String xml = """
+                <rss><channel><item><title>Orbit - 28</title><guid>entry-123</guid>
+                <enclosure url="http://fixture.invalid/opaque?token=one"/></item></channel></rss>
+                """;
+        Item item = ItemsUtil.getItems(series, xml, new Item()).get(0);
+        assertNull(item.getInfoHash());
+        update(1, torrent(item, Action.BAN));
+        Item changed = ItemsUtil.getItems(series, xml.replace("token=one", "token=two"), new Item()).get(0);
+        assertEquals(item.getEntryId(), changed.getEntryId());
+        assertEquals(DownloadJournal.Reason.TORRENT_BANNED, DownloadJournal.reason(series, changed));
+        var cached = TorrentUtil.getTorrent(series, first);
+        Files.copy(FIXTURES.resolve(first.getInfoHash() + ".torrent"), cached.toPath());
+        assertNull(TorrentUtil.saveTorrent(series, changed.setInfoHash(first.getInfoHash())));
+        assertEquals(first.getInfoHash(), series.getTorrentBans().get(0).infoHash());
+        assertFalse(TorrentUtil.getEpisodeMarker(series, first).exists());
+        assertFalse(local.calls().containsKey(ADD));
+    }
+
+    @Test
+    void collectionCannotBypassHashOrEpisode() throws Exception {
+        var item = ItemsUtil.getItems(series).get(0);
+        var draft = ObjectUtil.clone(series).setCustomEpisode(true).setCustomEpisodeStr("orbit([0-9]+)")
+                .setCustomEpisodeGroupIndex(1).setDownloadPath("/downloads");
+        var info = new CollectionInfo().setAni(draft).setTorrent(Base64.getEncoder().encodeToString(
+                Files.readAllBytes(FIXTURES.resolve(item.getInfoHash() + ".torrent"))));
+        var controller = new CollectionController();
+        ReflectionTestUtils.setField(controller, "downloadService", downloads);
+        assertEquals(1, CollectionController.preview(info).size());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> controller.startCollection(info))
+                .getMessage().contains("受禁集"));
+        draft.setOffset(0);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> controller.startCollection(info))
+                .getMessage().contains("受禁集"));
+        update(0, episode(1, Action.ALLOW), torrent(item, Action.BAN));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> controller.startCollection(info))
+                .getMessage().contains("种子已禁止"));
+        assertFalse(local.calls().containsKey(ADD));
     }
 
     @Test

@@ -228,6 +228,103 @@ public final class StateStore {
         return n.stripTrailingZeros().toPlainString();
     }
 
+    public record Submission(long id, String infoHash, double logicalEpisode, String status,
+                             int season, String kind, double marker, String target) {}
+
+    public List<Submission> submissions(String subscription) throws SQLException {
+        return transaction(db -> {
+            List<Submission> result = new ArrayList<>();
+            try (PreparedStatement stmt = prepare(db, """
+                    SELECT w.id,lower(c.info_hash),e.logical_no,w.status,e.season,e.kind,c.marker_no,w.target
+                    FROM work w JOIN episode e ON e.id=w.episode_id JOIN candidate c ON c.id=w.candidate_id
+                    WHERE e.subscription_id=? AND w.kind='DOWNLOAD'
+                      AND w.status IN ('INTENT','UNKNOWN','ACCEPTED','SUCCEEDED') ORDER BY w.id
+                    """, subscription); ResultSet rows = stmt.executeQuery()) {
+                while (rows.next()) result.add(new Submission(rows.getLong(1), rows.getString(2), rows.getDouble(3),
+                        rows.getString(4), rows.getInt(5), rows.getString(6), rows.getDouble(7), rows.getString(8)));
+            }
+            return result;
+        });
+    }
+
+    void cancelQueuedDownloads(String subscription) throws SQLException {
+        transaction(db -> update(db, """
+                UPDATE work SET status='CANCELLED',token=NULL,lease_until=NULL,evidence='RULE_REVISION'
+                WHERE kind='DOWNLOAD' AND status IN ('READY','CLAIMED')
+                AND episode_id IN (SELECT id FROM episode WHERE subscription_id=?)
+                """, subscription));
+    }
+
+    public boolean rejected(Claim claim) throws SQLException {
+        return transaction(db -> update(db, """
+                UPDATE work SET status='CANCELLED',token=NULL,lease_until=NULL,error_kind='QB_REJECTED'
+                WHERE id=? AND token=? AND status='INTENT'
+                """, claim.id(), claim.token()) == 1);
+    }
+
+    /** A cancelled attempt cannot be revived by an old worker. A fresh selection gets a new event. */
+    public Optional<Claim> claimDownload(long episode, long candidate, String hash, String path, String version) throws SQLException {
+        synchronized (LocalFiles.class) {
+            long now = System.currentTimeMillis();
+            recover(now);
+            long occupied = transaction(db -> id(db, """
+                    SELECT EXISTS(SELECT 1 FROM history WHERE kind='COLLECTION_INTENT' AND location=?)
+                    OR EXISTS(SELECT 1 FROM work w JOIN candidate c ON c.id=w.candidate_id
+                        JOIN episode e ON e.id=w.episode_id
+                        WHERE w.kind='DOWNLOAD' AND w.status!='CANCELLED'
+                        AND e.subscription_id=(SELECT subscription_id FROM episode WHERE id=?)
+                        AND (c.info_hash=? OR (w.episode_id=? AND w.version=?))
+                        AND (w.status!='READY' OR w.candidate_id!=?))
+                    """, hash, episode, hash, episode, version, candidate));
+            if (occupied != 0) return Optional.empty();
+            long attempt = transaction(db -> id(db, """
+                    SELECT count(*) FROM work WHERE kind='DOWNLOAD' AND candidate_id=? AND status='CANCELLED'
+                    """, candidate));
+            String event = "rss/" + candidate + (attempt == 0 ? "" : "/" + attempt);
+            long job = enqueue(Kind.DOWNLOAD, event, episode, version, candidate, null, path);
+            return claim(job, now, 300_000);
+        }
+    }
+
+    /** Only unambiguous, previously parsed identities are useful to a hashless preview. */
+    public Map<String, String> knownAliases(String subscription) throws SQLException {
+        Map<String, String> result = new HashMap<>();
+        try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + file.toUri() + "?mode=ro");
+             PreparedStatement stmt = prepare(db, """
+                     SELECT a.value,min(lower(c.info_hash))
+                     FROM alias a JOIN candidate c ON c.id=a.candidate_id JOIN episode e ON e.id=c.episode_id
+                     WHERE e.subscription_id=? AND c.info_hash IS NOT NULL
+                     GROUP BY a.value HAVING count(DISTINCT lower(c.info_hash))=1
+                     """, subscription); ResultSet rows = stmt.executeQuery()) {
+            while (rows.next()) result.put(rows.getString(1), rows.getString(2));
+        }
+        return result;
+    }
+
+    public Set<String> owners(String hash) throws SQLException {
+        return transaction(db -> {
+            Set<String> owners = new HashSet<>();
+            try (PreparedStatement stmt = prepare(db, """
+                    SELECT e.subscription_id FROM candidate c JOIN episode e ON e.id=c.episode_id WHERE c.info_hash=?
+                    UNION SELECT subscription_id FROM history WHERE info_hash=? COLLATE NOCASE
+                    """, hash, hash); ResultSet rows = stmt.executeQuery()) {
+                while (rows.next()) owners.add(rows.getString(1));
+            }
+            return owners;
+        });
+    }
+
+    // A standalone collection has no subscription FK. Keep an unconfirmed intent until qB is verified.
+    public boolean reserveCollection(String hash) throws SQLException {
+        return transaction(db -> update(db, """
+                INSERT INTO history(kind,location,info_hash) VALUES('COLLECTION_INTENT',?,?) ON CONFLICT DO NOTHING
+                """, hash, hash) == 1);
+    }
+
+    public void clearCollectionIntent(String hash) throws SQLException {
+        transaction(db -> update(db, "DELETE FROM history WHERE kind='COLLECTION_INTENT' AND location=?", hash));
+    }
+
     public record PreviewKey(double logical, String hash) {}
     public record Evidence(String download, String upload) {}
 

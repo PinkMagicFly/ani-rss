@@ -10,6 +10,10 @@ import ani.rss.entity.TorrentsInfo;
 import ani.rss.enums.StringEnum;
 import ani.rss.enums.TorrentsTags;
 import ani.rss.service.DownloadService;
+import ani.rss.state.DownloadJournal;
+import ani.rss.state.LocalFiles;
+import ani.rss.state.StateStore;
+import ani.rss.util.other.TorrentUtil;
 import ani.rss.util.basic.HttpReq;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.io.FileUtil;
@@ -161,43 +165,55 @@ public class qBittorrent implements BaseDownload {
                 .form("seedingTimeLimit", seedingTimeLimit)
                 .form("inactiveSeedingTimeLimit", inactiveSeedingTimeLimit);
 
-        String extName = FileUtil.extName(torrentFile);
-        if ("txt".equals(extName)) {
-            httpRequest
-                    .form("paused", false)
-                    .form("stopped", false)
-                    .form("urls", FileUtil.readUtf8String(torrentFile));
-        } else {
-            if (torrentFile.length() > 0) {
-                // 开启了重命名则在重命名后再开始下载
-                httpRequest.form("paused", rename)
-                        .form("stopped", rename)
-                        .form("torrents", torrentFile);
-            } else {
-                httpRequest
-                        .form("paused", false)
-                        .form("stopped", false)
-                        .form("urls", "magnet:?xt=urn:btih:" + FileUtil.mainName(torrentFile));
+        StateStore store = DownloadJournal.store();
+        StateStore.Claim claim = null;
+        try {
+            String hash;
+            synchronized (LocalFiles.class) {
+                hash = TorrentUtil.payloadHash(torrentFile);
+                if (hash == null || !hash.equalsIgnoreCase(item.getInfoHash())) return false;
+                if ("txt".equals(FileUtil.extName(torrentFile))) {
+                    httpRequest.form("paused", false).form("stopped", false)
+                            .form("urls", FileUtil.readUtf8String(torrentFile).trim());
+                } else {
+                    httpRequest.form("paused", rename).form("stopped", rename)
+                            .form("torrents", FileUtil.readBytes(torrentFile), hash + ".torrent");
+                }
             }
-        }
-        httpRequest.thenFunction(HttpResponse::isOk);
-
-        String hash = FileUtil.mainName(torrentFile);
-
-        for (int i = 0; i < 3; i++) {
-            ThreadUtil.sleep(1000 * 10);
-            List<TorrentsInfo> torrentsInfos = getTorrentsInfos();
-            Optional<TorrentsInfo> optionalTorrentsInfo = torrentsInfos
-                    .stream()
-                    .filter(torrentsInfo ->
-                            torrentsInfo.getHash().equalsIgnoreCase(hash)
-                    )
-                    .findFirst();
-            if (optionalTorrentsInfo.isPresent()) {
-                return true;
+            if (!DownloadJournal.resolved(ani, item)) return false;
+            claim = DownloadJournal.begin(store, ani, item, savePath).orElse(null);
+            if (claim == null) return false;
+            // The lookup may be slow. Rule changes during it invalidate the lease before the POST.
+            if (present(host, hash)) {
+                store.cancelReady(claim.id(), "QB_EXISTS");
+                return false;
             }
+            if (!DownloadJournal.send(store, claim, ani, item, httpRequest)) return false;
+            for (int i = 0; i < 3; i++) {
+                if (i > 0) ThreadUtil.sleep(1000);
+                if (present(host, hash)) return store.accepted(claim, hash, System.currentTimeMillis());
+            }
+            store.uncertain(claim, "QB_UNCONFIRMED");
+        } catch (Exception e) {
+            if (claim != null) {
+                try {
+                    if (!store.uncertain(claim, "QB_UNCONFIRMED")) store.cancelReady(claim.id(), "QB_LOOKUP_FAILED");
+                } catch (java.sql.SQLException ignored) {
+                    // Expired INTENT is recovered as UNKNOWN.
+                }
+            }
+            log.warn("下载未提交或提交待确认 {}", e.getClass().getSimpleName());
         }
         return false;
+    }
+
+    public static boolean present(String host, String hash) {
+        return HttpReq.get(host + "/api/v2/torrents/info").form("hashes", hash).thenFunction(response -> {
+            HttpReq.assertStatus(response);
+            for (JsonElement row : GsonStatic.fromJson(response.body(), JsonArray.class))
+                if (hash.equalsIgnoreCase(row.getAsJsonObject().get("hash").getAsString())) return true;
+            return false;
+        });
     }
 
     /**
