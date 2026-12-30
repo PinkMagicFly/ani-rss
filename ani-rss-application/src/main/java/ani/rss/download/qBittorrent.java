@@ -593,6 +593,7 @@ public class qBittorrent implements BaseDownload {
     @Accessors(chain = true)
     public static class FileEntity {
         private Integer index;
+        private Double progress;
         private String name;
         private Long size;
         /**

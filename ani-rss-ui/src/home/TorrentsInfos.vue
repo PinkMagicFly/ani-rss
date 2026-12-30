@@ -1,6 +1,11 @@
 <template>
   <el-dialog v-model="dialogVisible" center title="下载">
-    <div class="torrents-container">
+    <el-radio-group v-model="tab" class="torrents-header">
+      <el-radio-button value="qb">下载进度</el-radio-button>
+      <el-radio-button value="delivery">上传与消息</el-radio-button>
+    </el-radio-group>
+    <DeliveryTasks v-if="tab === 'delivery' && dialogVisible"/>
+    <div v-else class="torrents-container">
       <div class="torrents-header">
         <el-radio-group v-model="sortType" @change="changeSort">
           <el-radio-button v-for="sortType in sortTypeList" :value="sortType.value" :label="sortType.label"/>
@@ -37,9 +42,11 @@
 </template>
 
 <script setup>
+import DeliveryTasks from "./DeliveryTasks.vue"
 import {ref} from "vue";
 import * as http from "@/js/http.js";
 
+const tab = ref('qb')
 // 记录排序方式
 let sortType = ref('name')
 
@@ -88,6 +95,10 @@ let sortInfos = (infos) => {
 let getTorrentsInfos = async () => {
   while (dialogVisible.value) {
     try {
+      if (tab.value !== 'qb') {
+        await sleep(3000)
+        continue
+      }
       let res = await http.torrentsInfos()
       let infos = await res.data
       torrentsInfos.value = sortInfos(infos)

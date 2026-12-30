@@ -177,7 +177,7 @@ public final class StateStore {
         }
     }
 
-    private static void validatePath(String path) throws SQLException {
+    static void validatePath(String path) throws SQLException {
         if (path.isBlank() || path.startsWith("/") || path.contains("\\") || path.contains(":")
                 || Arrays.stream(path.split("/", -1)).anyMatch(p -> p.isEmpty() || p.equals(".") || p.equals(".."))) {
             throw new SQLException("文件相对路径无效");
@@ -205,7 +205,7 @@ public final class StateStore {
         }
     }
 
-    private static PreparedStatement prepare(Connection db, String sql, Object... args) throws SQLException {
+    static PreparedStatement prepare(Connection db, String sql, Object... args) throws SQLException {
         PreparedStatement stmt = db.prepareStatement(sql);
         for (int i = 0; i < args.length; i++) stmt.setObject(i + 1, args[i]);
         return stmt;
@@ -217,7 +217,7 @@ public final class StateStore {
         }
     }
 
-    private static long id(Connection db, String sql, Object... args) throws SQLException {
+    static long id(Connection db, String sql, Object... args) throws SQLException {
         try (PreparedStatement stmt = prepare(db, sql, args); ResultSet rs = stmt.executeQuery()) {
             if (!rs.next()) throw new SQLException("记录不存在或身份冲突");
             return rs.getLong(1);
@@ -334,7 +334,7 @@ public final class StateStore {
         String sql = """
                 SELECT e.logical_no, lower(c.info_hash), d.status,
                        count(f.id), count(u.id), count(u.receipt) FILTER (WHERE u.status='SUCCEEDED'),
-                       max(u.status IN ('UNKNOWN','INTENT')), max(u.status='CANCELLED')
+                       max(u.status IN ('UNKNOWN','INTENT')), max(u.status='CANCELLED'), max(u.error_kind='COPY_FAILED')
                 FROM episode e JOIN candidate c ON c.episode_id=e.id
                 JOIN work d ON d.candidate_id=c.id AND d.kind='DOWNLOAD'
                 LEFT JOIN media_file f ON f.download_id=d.id
@@ -348,7 +348,7 @@ public final class StateStore {
             while (rows.next()) {
                 int files = rows.getInt(4), copies = rows.getInt(5), receipts = rows.getInt(6);
                 String upload = copies == 0 ? "NONE" : receipts == files ? "SUCCEEDED"
-                        : rows.getBoolean(7) ? "UNKNOWN" : receipts > 0 ? "PARTIAL"
+                        : rows.getBoolean(9) ? "FAILED" : rows.getBoolean(7) ? "UNKNOWN" : receipts > 0 ? "PARTIAL"
                         : rows.getBoolean(8) ? "CANCELLED" : "PENDING";
                 result.put(new PreviewKey(rows.getDouble(1), rows.getString(2)),
                         new Evidence(rows.getString(3), upload));
@@ -402,6 +402,7 @@ public final class StateStore {
     private static int recover(Connection db, long now) throws SQLException {
         return update(db, """
                 UPDATE work SET status=CASE status WHEN 'INTENT' THEN 'UNKNOWN' ELSE 'READY' END,
+                error_kind=CASE WHEN kind='COPY' AND status='INTENT' THEN '提交结果未知' ELSE error_kind END,
                 token=NULL,lease_until=NULL WHERE status IN ('INTENT','CLAIMED') AND lease_until<=?
                 """, now);
     }
@@ -428,7 +429,7 @@ public final class StateStore {
 
     public boolean intent(Claim claim, long now) throws SQLException {
         return transaction(db -> update(db, """
-                UPDATE work SET status='INTENT',intent_at=? WHERE id=? AND token=? AND status='CLAIMED' AND lease_until>?
+                UPDATE work SET status='INTENT',intent_at=?,error_kind=NULL WHERE id=? AND token=? AND status='CLAIMED' AND lease_until>?
                 """, now, claim.id, claim.token, now) == 1);
     }
 
@@ -497,7 +498,10 @@ public final class StateStore {
     }
 
     public void observeTag(String hash, String tag) throws SQLException {
-        transaction(db -> update(db, "INSERT INTO history(kind,location,info_hash) VALUES('QB_TAG',?,?) ON CONFLICT DO NOTHING",
-                hash + "/" + tag, hash));
+        transaction(db -> update(db, """
+                INSERT INTO history(kind,location,info_hash) SELECT 'QB_TAG',?,?
+                WHERE NOT EXISTS (SELECT 1 FROM work WHERE kind='DOWNLOAD' AND status='SUCCEEDED'
+                    AND external_id=? COLLATE NOCASE) ON CONFLICT DO NOTHING
+                """, hash + "/" + tag, hash, hash));
     }
 }

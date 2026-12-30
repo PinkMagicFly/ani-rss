@@ -1,6 +1,7 @@
 package ani.rss.util.other;
 
-import ani.rss.commons.CacheUtils;
+import ani.rss.service.DownloadCompletion;
+import ani.rss.state.DeliveryJournal;
 import ani.rss.state.SubscriptionRules;
 import ani.rss.state.DownloadJournal;
 import ani.rss.state.TorrentIdentity;
@@ -11,7 +12,6 @@ import ani.rss.entity.StandbyRss;
 import ani.rss.enums.NotificationStatusEnum;
 import ani.rss.enums.StringEnum;
 import ani.rss.util.basic.HttpReq;
-import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.date.DatePattern;
 import cn.hutool.core.date.DateTime;
 import cn.hutool.core.date.DateUnit;
@@ -24,7 +24,7 @@ import org.w3c.dom.*;
 
 import java.io.File;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
+import java.sql.SQLException;
 import java.util.function.Function;
 
 
@@ -341,7 +341,6 @@ public class ItemsUtil {
      * @param ani
      */
     public static synchronized void omit(Ani ani, List<Item> checked) {
-        Config config = ConfigUtil.CONFIG;
         List<Integer> list = omitList(ani);
 
         if (list.isEmpty()) {
@@ -355,9 +354,7 @@ public class ItemsUtil {
 
         Integer season = ani.getSeason();
         String title = ani.getTitle();
-        String id = ani.getId();
-
-        ArrayList<String> sList = new ArrayList<>();
+        Map<Integer, String> missing = new LinkedHashMap<>();
 
         for (Integer ep : list) {
             var candidates = checked.stream().filter(item -> SubscriptionRules.logical(item) == ep).toList();
@@ -365,22 +362,19 @@ public class ItemsUtil {
                     || !candidates.isEmpty() && candidates.stream().noneMatch(item ->
                     DownloadJournal.reason(ani, item) == DownloadJournal.Reason.ALLOW)) continue;
             String s = StrFormatter.format("缺少集数 {} S{}E{}", title, String.format("%02d", season), String.format("%02d", ep));
-            String key = StrFormatter.format("omit:{}:ep-{}", id, ep);
-            if (CacheUtils.containsKey(key)) {
-                // 一天内已经提醒过了
-                continue;
-            }
-            log.info(s);
-            // 缓存一天 不重复发送
-            CacheUtils.put(key, s, TimeUnit.DAYS.toMillis(1));
-            sList.add(s);
+            missing.put(ep, s);
         }
+        remind(ani, NotificationStatusEnum.OMIT, missing);
+    }
 
-        if (sList.isEmpty()) {
-            return;
+    private static void remind(Ani ani, NotificationStatusEnum event, Map<Integer, String> lines) {
+        if (lines.isEmpty() || DownloadCompletion.selected(ani, event) == null) return;
+        try {
+            new DeliveryJournal(DownloadJournal.store()).remind(ani.getId(), ani.getSeason(), event,
+                    ani.getSubgroup(), lines, System.currentTimeMillis());
+        } catch (SQLException e) {
+            log.warn("{} 提醒登记失败", event);
         }
-
-        NotificationUtil.send(config, ani, CollUtil.join(sList, "\n"), NotificationStatusEnum.OMIT);
     }
 
     public static int currentEpisodeNumber(Ani ani) {
@@ -439,20 +433,8 @@ public class ItemsUtil {
                         return;
                     }
 
-                    String id = ani.getId();
-                    String title = ani.getTitle();
-
-                    String text = StrFormatter.format("检测到{}, 已摸鱼{}天", title, day);
-
-                    String key = StrFormatter.format("procrastinating:{}", id);
-
-                    if (CacheUtils.containsKey(key)) {
-                        // 一天内已经提醒过了
-                        return;
-                    }
-
-                    CacheUtils.put(key, text, TimeUnit.DAYS.toMillis(1));
-                    NotificationUtil.send(config, ani, text, NotificationStatusEnum.PROCRASTINATING);
+                    String text = StrFormatter.format("检测到{}, 已摸鱼{}天", ani.getTitle(), day);
+                    remind(ani, NotificationStatusEnum.PROCRASTINATING, Map.of(0, text));
                 });
     }
 

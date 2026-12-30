@@ -234,6 +234,7 @@ public class NotificationConfig implements Serializable {
      */
     @Schema(description = "OpenList Host")
     private String openListUploadHost;
+    private Boolean openListUploadNoOverwriteConfirmed;
 
     /**
      * OpenList ApiKey
@@ -365,6 +366,7 @@ public class NotificationConfig implements Serializable {
                 .setOpenListUploadOvaPath("/115/Media/剧场版/${title}")
                 .setOpenListUploadLocalPathPrefix("/downloads")
                 .setOpenListUploadLocalOpenListPathPrefix("/local")
+                .setOpenListUploadNoOverwriteConfirmed(false)
                 .setOpenListUploadDeleteLocalFile(false)
                 .setOpenListUploadDeleteOldEpisode(false);
 

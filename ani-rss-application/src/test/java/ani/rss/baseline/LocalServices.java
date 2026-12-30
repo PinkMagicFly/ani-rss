@@ -9,7 +9,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.*;
+import java.util.function.LongSupplier;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -21,11 +22,22 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
     static final String INFO = "GET /api/v2/torrents/info";
     static final String PUSH = "POST /send/sample.send";
     static final String COPY = "POST /api/fs/copy";
+    static final String QUERY = "POST /api/task/copy/info";
+    static final String FILES = "GET /api/v2/torrents/files";
     static final String LIST = "POST /api/fs/list";
 
     private final ProxySelector previous = ProxySelector.getDefault();
     private final HttpServer server;
     private final Map<String, Integer> requests = new ConcurrentHashMap<>();
+    record Call(String route, String query, long at, String body) {}
+    final List<Call> timeline = new CopyOnWriteArrayList<>();
+    LongSupplier now = System::currentTimeMillis;
+    private final Map<String, ConcurrentLinkedQueue<String>> scripts = new ConcurrentHashMap<>();
+
+    void script(String route, String... replies) {
+        scripts.put(route, new ConcurrentLinkedQueue<>(List.of(replies)));
+    }
+
     final String base;
     private final java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newCachedThreadPool();
     volatile String torrents = "[]";
@@ -62,10 +74,29 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
 
     private void handle(HttpExchange exchange) throws IOException {
         try (exchange) {
-            exchange.getRequestBody().readAllBytes();
+            String request = new String(exchange.getRequestBody().readAllBytes(), UTF_8);
             String path = exchange.getRequestURI().getPath();
             String route = exchange.getRequestMethod() + " " + path;
             requests.merge(route, 1, Integer::sum);
+            String query = exchange.getRequestURI().getQuery();
+            timeline.add(new Call(route, query, now.getAsLong(), request));
+            var queue = scripts.get(route.equals(QUERY) ? route + "?" + query : route);
+            if (queue != null) {
+                String reply = queue.poll();
+                if (reply == null || "DROP".equals(reply)) return;
+                if ("TIMEOUT".equals(reply)) {
+                    try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
+                    return;
+                }
+                if (reply.startsWith("HTTP ")) {
+                    exchange.sendResponseHeaders(Integer.parseInt(reply.substring(5)), -1);
+                    return;
+                }
+                byte[] bytes = reply.getBytes(UTF_8);
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+                return;
+            }
             byte[] body;
             if (route.matches("GET /rss/(main|mirror|alternate|ova|late)")) {
                 String xml = Files.readString(FIXTURES.resolve(path.substring(5) + ".xml"));

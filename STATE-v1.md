@@ -1,6 +1,6 @@
-# 02 本地状态、旧配置转换与恢复
+# 02–05 本地状态、旧配置转换、上传与消息投递
 
-本页记录 02 的存储格式及 04 的禁下与投递约定。仅在临时目录和隔离环境中验证。
+本页记录 02 的存储格式、04 的禁下与投递约定，以及 05 的上传和消息处理。仅在临时目录和隔离环境中验证。
 
 ## 数据所有权
 
@@ -49,6 +49,8 @@
 | episode | 订阅、季、类型、逻辑号唯一 | 逻辑号用规范十进制文本，12.50 与 12.5 相同，12 独立 |
 | candidate、alias | 集、来源、条目身份、原号、偏移、范围唯一，别名按候选去重 | 同 hash 可分属多源。源号 n，偏移 d。BOTH 的标记号和命名号均为 n+d。RENAME 仅命名加 d。EPISODE 仅标记加 d。逻辑号独立传入 |
 | work | kind 与 event_id 唯一 | DOWNLOAD、COPY、MESSAGE、CLEANUP 各自拥有状态。相同集与版本只允许一个活跃下载，UNKNOWN 也占位。相同文件各有至多一个复制与清理任务 |
+| delivery receipt | 与 COPY work 为同一行 | SUCCEEDED、receipt 和 succeeded_at 只在明确的 OpenList 成功终态与任务 ID、文件名、路径、字节数匹配后落盘。FAILED、取消、查询暂停和待确认均保留源文件 |
+| MESSAGE work | kind/event_id 唯一 | 选中的 Server酱事件独立领取、重试与补发。缺集和摸鱼提醒在 REMINDER 类型的 episode 范围下用事件明细保存 24 小时去重集合，不创建伪造的下载或候选记录 |
 | media_file | 下载 ID、相对路径唯一 | 区分视频、字幕，保存大小、文件身份、校验值、源路径。通过下载关联版本与 qB hash。文件身份变化拒绝悄悄覆盖 |
 | history | kind 与 location 唯一 | 旧标记、种子或链接缓存和运行时观察到的 qB 完成标签只有 UNCONFIRMED。导入期间不查询 qB |
 | audit | 任务 ID 关联状态变化 | 保留时间与核对证据。work 另有错误类别、尝试次数、下次执行时间、暂停前状态和暂停归属字段 |
@@ -56,7 +58,7 @@
 1. `enqueue` 重放同事件返回原任务，沿用首次目标路径，不覆盖回执。到期 READY 才能进入 CLAIMED，领取时生成独立令牌，记录起始、租约和尝试次数。未写意图可 `release` 延后或 `cancelReady` 取消。过期 CLAIMED 回到 READY。
 2. 外部调用前用有效令牌写 INTENT。超时不明或意图过期进入 UNKNOWN，禁止自动重发。先核对本地证据与 qB 或复制 ID，再用 `reconcile` 记录外部 ID 和证据。接单后为 ACCEPTED，不能再次领取。
 3. 同步回执用 `complete`，已接单的异步回执用 `completeAccepted` 核对外部 ID。SUCCEEDED 必须有回执和时间。CANCELLED 和 SUCCEEDED 不再活跃。复制要提供保留到期时间，才能在到期后领取同文件同版本的清理任务。领取资格本身不授权删除，执行前仍须复核文件身份、相关附件及做种状态。
-4. 当前 RSS 提交用源号加该来源偏移作为季内逻辑号，使用 default 版本。04 的规则和投递入口见下节。05–06 接入逐文件复制与消息执行器、可靠回执、做种恢复和清理。旧时间扫描、通知后删除、按标记数量判完结均已停用。07–08 接入按源重试、逐集缺口与完结判定。
+4. 当前 RSS 提交用源号加该来源偏移作为季内逻辑号，使用 default 版本。04 的规则和投递入口见下节。05 接入逐文件复制、按 ID 查询和独立消息执行器。明确失败保存为 UNKNOWN 和 `error_kind=COPY_FAILED`，任务列表和预览均显示 FAILED，禁止继续查询。用户取消保存为 CANCELLED。成功附件齐备后 retain_until 只设置一次。06 接管重启恢复、做种归属与安全清理。旧时间扫描、通知后删除、按标记数量判完结均已停用。
 
 ## 04 预览禁下与投递
 
@@ -87,6 +89,24 @@
 10 展示 INTENT 和 UNKNOWN 为「提交待确认」，ACCEPTED 为「已提交」。未知结果占位防重，后续 RSS 检查按 qB hash 与目标路径核对。明确拒绝记录为 CANCELLED，不推进进度。只有确认接单后才写 TV 集标记，缓存和标记都不能当作上传成功。禁令操作不撤回 qB 任务，也不删文件。
 
 回归入口为 `./docker/test-baseline.sh` 和 UI 目录的 `node --experimental-vm-modules test/preview.test.js`。模拟 qB 在领取后、响应核对前分别等待。断言先禁用时 ADD 为 0，先发出时显示待确认或已提交且未删除。覆盖旧表单、草稿、部分冲突、重载、清缓存、拒绝和未知结果。07、08 的独立调度和补集功能留到对应任务包。
+
+## 05 上传与消息独立投递
+
+`DownloadCompletion` 从 qB 已完成清单登记本地文件身份、大小、视频或关联字幕、路径映射与当次目标。每个文件单独建立 COPY 行。来源路径、本机 OpenList 挂载和目标路径须为规范绝对路径，上传只提交 `POST /api/fs/copy` 的单个文件，明确关闭 overwrite、merge 和 skip-existing。客户端只接受唯一 ID，并校验服务端任务名和查询回执的 ID。成功还要求任务路径和总字节数与记录一致。成功后停止查询，不使用目录接口。无法确认身份、同名保护或回执关系时保留本地并待确认。
+
+退避先按 10、30、60、120 秒，再每 120 秒查询。15 分钟无进度降至每 10 分钟，满一小时暂停。认证失败立即暂停，连续三次查询错误暂停。提交超时、缺失或多 ID 不能自动重发。明确返回 429 时按 2、10、30 分钟自动重试，最多三次。无法排除部分写入的终态失败交人工核对，用户取消不自动重试。手动继续查询沿用同一任务 ID。
+
+消息独立选事件、持久去重和 retry 次数。下载开始、完成、缺集和摸鱼提醒进入 MESSAGE 队列。Server酱 HTTP 和 JSON 业务状态都要确认成功，消息失败只改变 MESSAGE 状态。下载页提供继续查询原 ID、重试满足安全条件的上传和单条补发。提醒不依赖可选下载行，按订阅、季和提醒事件保存 24 小时去重明细。
+
+05 的后端测试使用脚本化回环服务并断外网。98 项通过，其中 [DeliveryTests](ani-rss-application/src/test/java/ani/rss/baseline/DeliveryTests.java) 的 59 项测试覆盖四种开关、状态枚举、超时、错配与重复 ID、取消、HTTP 401/404、附件部分失败、消息补发和重启中断。所有业务用例对 OpenList fs/list、fs/get、fs/remove 的调用为 0。实际 OpenList、Server酱、qBittorrent 和跨境链路留待 11B 验证。06 应复用此任务状态，不得用旧 qB 完成标签或消息结果推断复制回执。
+
+### 06 的接入约定
+
+- 仅配置回环地址。按 [OpenList v4.1.10 的复制处理](https://github.com/OpenListTeam/OpenList/blob/v4.1.10/server/handles/fsmanage.go) 提交。目标存在性检查可能遇到查询失败，不能单凭请求中的 `overwrite=false` 保证底层存储拒绝覆盖。旧配置默认未确认，核实目标存储策略后再勾选「同名保护」并保存。更换目标存储后需重新核实。未确认时只登记，保留原文件。
+- `DeliveryJournal.take` 通过 token 互斥领取，到期的 ACCEPTED 仅查询原 external_id。按 [任务分组](https://github.com/OpenListTeam/OpenList/blob/v4.1.10/server/handles/task.go) 和 [tache 状态枚举](https://github.com/OpenListTeam/tache/blob/v0.2.2/state.go)，0、1、3、5、6、8、9 保持在途，2 成功，4 取消，7 失败。evidence 记录 origin、mapped、polls、errors、advancedAt、progress。attempts 统计领取提交次数，查询不增加此值，next_run 按毫秒保存下次时间。无有效 ID 的过期 INTENT 不能恢复为 READY。
+- 成功回执通过 file_id 关联 media_file 和首次目标 target。每个下载的最后一份必需回执写入时，统一写入 retain_until，等于首次全部成功时间加两小时。06 还需核对文件及做种状态。05 不执行暂停、恢复做种或删除文件。
+- 下载页通过 `POST /api/deliveryTasks` 读取本地记录。`retryUpload` 按 hash 和可选 id 重试已确认可安全提交的文件。`continueUpload` 按 hash 和 id 恢复原复制任务查询。`resendMessage` 要求消息 id，无种子的提醒可省略 hash。服务端复核当前允许的 action。
+- 模拟运行中、一次查询超时、成功、重复成功的序列，实际提交 1 次、查询 3 次、成功后查询 0 次，下载完成消息 1 次。Server酱仅能按本地已确认回执去重，服务端已接收但回复丢失时，重试仍可能重复通知。
 
 ## 快照和故障恢复
 

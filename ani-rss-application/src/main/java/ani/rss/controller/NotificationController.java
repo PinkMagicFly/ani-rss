@@ -31,6 +31,14 @@ public class NotificationController extends BaseController {
     @PostMapping("/testNotification")
     public Result<Void> testNotification(@RequestBody NotificationConfig notificationConfig) {
         NotificationTypeEnum notificationType = notificationConfig.getNotificationType();
+        if (notificationType == NotificationTypeEnum.OPEN_LIST_UPLOAD) {
+            try {
+                new ani.rss.service.OpenListClient(notificationConfig, 10000);
+                return Result.success("本机地址和密钥格式检查通过，未发起复制");
+            } catch (IllegalArgumentException e) {
+                return Result.error(e.getMessage());
+            }
+        }
         Class<? extends BaseNotification> aClass = NotificationUtil.NOTIFICATION_MAP.get(notificationType);
         BaseNotification baseNotification = ReflectUtil.newInstance(aClass);
         Ani ani = AniUtil.createAni();
@@ -53,7 +61,7 @@ public class NotificationController extends BaseController {
             baseNotification.test(notificationConfig, ani, "test", NotificationStatusEnum.DOWNLOAD_START);
             return Result.success();
         } catch (Exception e) {
-            return Result.error(e.getMessage());
+            return Result.error("通知测试失败");
         }
     }
 

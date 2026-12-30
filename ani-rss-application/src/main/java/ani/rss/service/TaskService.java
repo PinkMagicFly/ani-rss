@@ -1,6 +1,8 @@
 package ani.rss.service;
 
 import ani.rss.task.BaseTask;
+import ani.rss.task.DeliveryTask;
+import ani.rss.state.StateStore.Kind;
 import ani.rss.task.BgmTask;
 import ani.rss.task.RenameTask;
 import ani.rss.task.RssTask;
@@ -51,6 +53,10 @@ public class TaskService {
         // The legacy scanner has no per-file receipt. Only verified CLEANUP work may delete files.
         List<Class<? extends BaseTask>> classList = List.of(RenameTask.class, RssTask.class, BgmTask.class);
 
+        for (Kind kind : List.of(Kind.COPY, Kind.MESSAGE)) {
+            DeliveryTask task = new DeliveryTask(kind);
+            THREADS.add(new Thread(() -> task.run(kind.name(), LOOP)));
+        }
         for (Class<? extends BaseTask> aClass : classList) {
             BaseTask task = SpringUtil.getBean(aClass);
             String name = aClass.getSimpleName();

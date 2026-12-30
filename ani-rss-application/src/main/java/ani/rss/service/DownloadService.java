@@ -2,7 +2,7 @@ package ani.rss.service;
 
 import ani.rss.state.Activity;
 import ani.rss.state.DownloadJournal;
-import ani.rss.state.StateStore;
+import ani.rss.state.DeliveryJournal;
 import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.FileUtils;
 import ani.rss.commons.PinyinUtils;
@@ -22,23 +22,16 @@ import cn.hutool.core.thread.ThreadUtil;
 import cn.hutool.core.util.ObjectUtil;
 import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.extra.spring.SpringUtil;
-import jakarta.annotation.Resource;
 import lombok.Synchronized;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import wushuo.tmdb.api.entity.Tmdb;
 
 import java.io.File;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.Collectors;
 
 /**
  * 下载的主要逻辑
@@ -47,27 +40,13 @@ import java.util.stream.Collectors;
 @Service
 public class DownloadService {
     private static final Object LOCK = new Object();
-    private static final UploadPauseGate UPLOAD_PAUSE_GATE = new UploadPauseGate();
     private static final Set<String> COMPLETED_NOTIFICATION_HASHES = Collections.synchronizedSet(new LinkedHashSet<>());
     private static final ExecutorService COMPLETED_TORRENT_EXECUTOR = ExecutorBuilder.create()
             .setCorePoolSize(2)
             .setMaxPoolSize(4)
             .setWorkQueue(new LinkedBlockingQueue<>(256))
             .build();
-    private static final ExecutorService UPLOAD_NOTIFICATION_EXECUTOR = ExecutorBuilder.create()
-            .setCorePoolSize(1)
-            .setMaxPoolSize(1)
-            .setWorkQueue(new LinkedBlockingQueue<>(256))
-            .build();
-
     public record DownloadAniResult(int itemCount, int addedCount) {
-    }
-
-    private record CompletedNotificationContext(TorrentsInfo torrentsInfo, Ani ani, String text) {
-    }
-
-    public void pauseSeedingIfUploadActive(TorrentsInfo torrentsInfo) {
-        UPLOAD_PAUSE_GATE.pauseIfNeeded(torrentsInfo);
     }
 
     /**
@@ -420,7 +399,16 @@ public class DownloadService {
         if (!DownloadJournal.permits(ani, item, false)
                 || !TorrentUtil.DOWNLOAD.download(ani, item, savePath, torrentFile, ova)) return false;
         TorrentUtil.touchEpisodeMarker(ani, item);
-        NotificationUtil.send(ConfigUtil.CONFIG, ani, text, NotificationStatusEnum.DOWNLOAD_START);
+        var message = DownloadCompletion.message(ani, NotificationStatusEnum.DOWNLOAD_START, text);
+        if (message != null) {
+            try {
+                var journal = new DeliveryJournal(DownloadJournal.store());
+                var download = journal.download(item.getInfoHash(), savePath);
+                if (download.isPresent()) journal.message(download.get(), message);
+            } catch (SQLException e) {
+                log.warn("开始下载消息登记失败");
+            }
+        }
         if (Boolean.TRUE.equals(ConfigUtil.CONFIG.getRename()))
             Activity.submit(() -> eagerStartAddedTorrent(torrentFile, name));
         return true;
@@ -457,235 +445,36 @@ public class DownloadService {
      *
      * @param torrentsInfo
      */
-    public synchronized void dispatchNotification(TorrentsInfo torrentsInfo) {
-        dispatchNotificationInternal(torrentsInfo, false);
-    }
-
-    public synchronized void retryNotification(TorrentsInfo torrentsInfo) {
-        dispatchNotificationInternal(torrentsInfo, true);
-    }
-
-    private void dispatchNotificationInternal(TorrentsInfo torrentsInfo, boolean force) {
-        TorrentsInfo.State state = torrentsInfo.getState();
-
-        if (Objects.isNull(state)) {
+    public void dispatchNotification(TorrentsInfo info) {
+        if (!"qBittorrent".equals(ConfigUtil.CONFIG.getDownloadToolType()) || info.getState() == null
+                || !EnumSet.of(TorrentsInfo.State.queuedUP, TorrentsInfo.State.uploading, TorrentsInfo.State.stalledUP,
+                TorrentsInfo.State.pausedUP, TorrentsInfo.State.stoppedUP).contains(info.getState())) return;
+        String hash = info.getHash();
+        if (StrUtil.isBlank(hash) || Boolean.TRUE.equals(ConfigUtil.CONFIG.getRename())
+                && !info.getTags().contains(TorrentsTags.RENAME.getValue())) return;
+        if (info.getTags().contains(TorrentsTags.DOWNLOAD_COMPLETE.getValue())) {
+            try {
+                DownloadJournal.store().observeTag(hash, TorrentsTags.DOWNLOAD_COMPLETE.getValue());
+            } catch (SQLException e) {
+                log.warn("旧标签登记失败");
+            }
             return;
         }
-        if (!List.of(
-                TorrentsInfo.State.queuedUP.name(),
-                TorrentsInfo.State.uploading.name(),
-                TorrentsInfo.State.stalledUP.name(),
-                TorrentsInfo.State.pausedUP.name(),
-                TorrentsInfo.State.stoppedUP.name()
-        ).contains(state.name())) {
-            return;
-        }
-
-        List<String> tags = torrentsInfo.getTags();
+        if (!COMPLETED_NOTIFICATION_HASHES.add(hash)) return;
         try {
-            StateStore store = DownloadJournal.store();
-            if (tags.contains(TorrentsTags.DOWNLOAD_COMPLETE.getValue())) {
-                store.observeTag(torrentsInfo.getHash(), TorrentsTags.DOWNLOAD_COMPLETE.getValue());
-                if (!force) return;
-            }
-            if (store.acceptedDownload(torrentsInfo.getHash(), null).isEmpty()) return;
-        } catch (SQLException e) {
-            log.warn("无法确认本地接单记录，跳过通知");
-            return;
-        }
-
-        if (!tags.contains(TorrentsTags.DOWNLOAD_COMPLETE.getValue())) {
-            Boolean b = TorrentUtil.addTags(torrentsInfo, TorrentsTags.DOWNLOAD_COMPLETE.getValue());
-            if (!b) {
-                return;
-            }
-        }
-
-        String hash = torrentsInfo.getHash();
-        if (StrUtil.isBlank(hash) || !COMPLETED_NOTIFICATION_HASHES.add(hash)) {
-            return;
-        }
-
-        Activity.submit(COMPLETED_TORRENT_EXECUTOR, () -> handleCompletedTorrent(torrentsInfo));
-    }
-
-    private void handleCompletedTorrent(TorrentsInfo torrentsInfo) {
-        try {
-            Optional<CompletedNotificationContext> contextOpt = prepareCompletedNotification(torrentsInfo);
-            if (contextOpt.isPresent()) {
-                queueUploadNotification(contextOpt.get());
-                return;
-            }
-            recoverCompletedNotification(torrentsInfo);
-        } catch (Exception e) {
-            log.error(e.getMessage(), e);
-            recoverCompletedNotification(torrentsInfo);
-        }
-    }
-
-    private Optional<CompletedNotificationContext> prepareCompletedNotification(TorrentsInfo torrentsInfo) {
-        String name = torrentsInfo.getName();
-        List<String> tags = torrentsInfo.getTags();
-        Optional<Ani> aniOpt = findAniByDownloadPath(torrentsInfo);
-
-        if (aniOpt.isEmpty()) {
-            log.debug("未能获取番剧对象: {}", torrentsInfo.getName());
-            return Optional.empty();
-        }
-
-        Ani ani = ObjectUtil.clone(aniOpt.get());
-        if (!trackLocalFiles(ani, torrentsInfo)) return Optional.empty();
-
-        // 根据标签反向判断出字幕组
-        String subgroup = ani.getSubgroup();
-        Set<String> collect = Optional.ofNullable(ani.getStandbyRssList())
-                .orElse(List.of())
-                .stream()
-                .map(StandbyRss::getLabel)
-                .collect(Collectors.toSet());
-
-        subgroup = tags
-                .stream()
-                .filter(collect::contains)
-                .findFirst()
-                .orElse(subgroup);
-        subgroup = StrUtil.blankToDefault(subgroup, "未知字幕组");
-        ani.setSubgroup(subgroup);
-
-        String text = StrFormatter.format("{} 下载完成", name);
-        if (tags.contains(TorrentsTags.BACK_RSS.getValue())) {
-            text = StrFormatter.format("(备用RSS) {}", text);
-        }
-        return Optional.of(new CompletedNotificationContext(torrentsInfo, ani, text));
-    }
-
-    private void queueUploadNotification(CompletedNotificationContext context) {
-        UPLOAD_PAUSE_GATE.enqueue();
-        Activity.submit(UPLOAD_NOTIFICATION_EXECUTOR, () -> notification(context));
-    }
-
-    private void notification(CompletedNotificationContext context) {
-        TorrentsInfo torrentsInfo = context.torrentsInfo();
-        Ani ani = context.ani();
-        String text = context.text();
-        boolean success;
-
-        try {
-            success = NotificationUtil.sendAndWait(ConfigUtil.CONFIG, ani, text, NotificationStatusEnum.DOWNLOAD_END);
-        } finally {
-            endUploadWindow();
-        }
-
-        if (!success) {
-            recoverCompletedNotification(torrentsInfo);
-            return;
-        }
-
-        // A notification result alone never authorizes moving or deleting files.
-        releaseCompletedNotificationHash(torrentsInfo);
-    }
-
-    private void releaseCompletedNotificationHash(TorrentsInfo torrentsInfo) {
-        String hash = torrentsInfo.getHash();
-        if (StrUtil.isBlank(hash)) {
-            return;
-        }
-        COMPLETED_NOTIFICATION_HASHES.remove(hash);
-    }
-
-    private void recoverCompletedNotification(TorrentsInfo torrentsInfo) {
-        try {
-            TorrentUtil.removeTags(torrentsInfo, TorrentsTags.DOWNLOAD_COMPLETE.getValue());
-        } finally {
-            releaseCompletedNotificationHash(torrentsInfo);
-        }
-    }
-
-    private void endUploadWindow() {
-        UPLOAD_PAUSE_GATE.complete();
-    }
-
-    private static final class UploadPauseGate {
-        private final AtomicInteger pendingUploadCount = new AtomicInteger(0);
-
-        public void enqueue() {
-            pendingUploadCount.incrementAndGet();
-            pauseUploadsIfNeeded();
-        }
-
-        public void complete() {
-            int remaining = pendingUploadCount.updateAndGet(count -> Math.max(0, count - 1));
-            if (remaining > 0) {
-                return;
-            }
-
-            resumePausedSeedingTorrents();
-        }
-
-        public void pauseUploadsIfNeeded() {
-            if (pendingUploadCount.get() < 1) {
-                return;
-            }
-            pauseCompletedSeedingTorrents();
-        }
-
-        public void pauseIfNeeded(TorrentsInfo torrentsInfo) {
-            if (pendingUploadCount.get() < 1 || Objects.isNull(torrentsInfo)) {
-                return;
-            }
-            if (!isCompletedSeedingState(torrentsInfo)) {
-                return;
-            }
-            if (TorrentUtil.pause(torrentsInfo)) {
-                log.info("上传期间暂停 qBittorrent 做种 {}", torrentsInfo.getName());
-            }
-        }
-
-        private void pauseCompletedSeedingTorrents() {
-            if (!TorrentUtil.login()) {
-                return;
-            }
-
-            List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
-            for (TorrentsInfo torrentsInfo : torrentsInfos) {
-                if (!isCompletedSeedingState(torrentsInfo)) {
-                    continue;
+            Activity.submit(COMPLETED_TORRENT_EXECUTOR, () -> {
+                try {
+                    var completion = new DownloadCompletion(this, new DeliveryJournal(DownloadJournal.store()));
+                    if (completion.register(info)) TorrentUtil.addTags(info, TorrentsTags.DOWNLOAD_COMPLETE.getValue());
+                } catch (Exception e) {
+                    log.warn("下载完成登记或标记失败 {}", e.getClass().getSimpleName());
+                } finally {
+                    COMPLETED_NOTIFICATION_HASHES.remove(hash);
                 }
-
-                if (TorrentUtil.pause(torrentsInfo)) {
-                    log.info("上传期间暂停 qBittorrent 做种 {}", torrentsInfo.getName());
-                }
-            }
-        }
-
-        private void resumePausedSeedingTorrents() {
-            if (!TorrentUtil.login()) {
-                return;
-            }
-
-            List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
-            for (TorrentsInfo torrentsInfo : torrentsInfos) {
-                TorrentsInfo.State state = torrentsInfo.getState();
-                if (Objects.isNull(state) || !List.of(
-                        TorrentsInfo.State.pausedUP.name(),
-                        TorrentsInfo.State.stoppedUP.name()
-                ).contains(state.name())) {
-                    continue;
-                }
-
-                if (TorrentUtil.resume(torrentsInfo)) {
-                    log.info("上传完成，恢复 qBittorrent 做种 {}", torrentsInfo.getName());
-                }
-            }
-        }
-
-        private boolean isCompletedSeedingState(TorrentsInfo torrentsInfo) {
-            TorrentsInfo.State state = torrentsInfo.getState();
-            return Objects.nonNull(state) && List.of(
-                    TorrentsInfo.State.queuedUP.name(),
-                    TorrentsInfo.State.uploading.name(),
-                    TorrentsInfo.State.stalledUP.name()
-            ).contains(state.name());
+            });
+        } catch (RuntimeException e) {
+            COMPLETED_NOTIFICATION_HASHES.remove(hash);
+            throw e;
         }
     }
 
@@ -710,6 +499,10 @@ public class DownloadService {
     }
 
     public String getDownloadPath(Ani ani, Config config, boolean preview) {
+        return FileUtils.getAbsolutePath(renderPath(ani, config, preview));
+    }
+
+    String renderPath(Ani ani, Config config, boolean preview) {
         Boolean customDownloadPath = ani.getCustomDownloadPath();
         String aniDownloadPath = ani.getDownloadPath();
         Boolean ova = ani.getOva();
@@ -817,7 +610,7 @@ public class DownloadService {
             downloadPathTemplate = downloadPathTemplate.replace("${jpTitle}", jpTitle);
         }
 
-        return FileUtils.getAbsolutePath(downloadPathTemplate);
+        return downloadPathTemplate;
     }
 
     private String replaceWeek(String template, Ani ani) {
@@ -1012,34 +805,5 @@ public class DownloadService {
         return AniUtil.ANI_LIST.stream()
                 .filter(ani -> Objects.equals(ani.getId(), id))
                 .findFirst();
-    }
-
-    private boolean trackLocalFiles(Ani ani, TorrentsInfo info) {
-        StateStore store = DownloadJournal.store();
-        try {
-            OptionalLong download = store.acceptedDownload(info.getHash(), ani.getId());
-            if (download.isEmpty()) return false;
-            Path base = Path.of(info.getDownloadDir()).toRealPath();
-            List<String> names = Optional.ofNullable(info.getFiles()).map(files -> files.get()).orElse(List.of());
-            boolean recorded = false;
-            for (String name : names) {
-                if (StrUtil.isBlank(name)) continue;
-                String ext = FileUtil.extName(name);
-                String role = FileUtils.isVideoFormat(ext) ? "VIDEO" : FileUtils.isSubtitleFormat(ext) ? "SUBTITLE" : null;
-                if (role == null) continue;
-                Path path = base.resolve(name).normalize();
-                if (!path.startsWith(base) || !path.toRealPath().equals(path)) return false;
-                BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
-                if (!attrs.isRegularFile() || attrs.size() == 0) return false;
-                String identity = path + "|" + attrs.fileKey() + "|" + attrs.lastModifiedTime();
-                store.registerFile(download.getAsLong(), role, base.relativize(path).toString().replace(File.separatorChar, '/'),
-                        attrs.size(), identity, null, path.toString());
-                recorded = true;
-            }
-            return recorded;
-        } catch (Exception e) {
-            log.warn("文件身份无法核对，保留本地文件 {}", e.getClass().getSimpleName());
-            return false;
-        }
     }
 }

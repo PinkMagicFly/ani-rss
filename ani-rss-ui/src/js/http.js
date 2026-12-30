@@ -370,3 +370,8 @@ export let importConfig = (file) => {
         }
     }).then(res => res.json())
 }
+
+export const deliveryTasks = () => api.post('api/deliveryTasks')
+export const retryUpload = (hash, id) => api.post(`api/retryUpload?hash=${encodeURIComponent(hash)}&id=${id}`)
+export const continueUpload = (hash, id) => api.post(`api/continueUpload?hash=${encodeURIComponent(hash)}&id=${id}`)
+export const resendMessage = (hash, id) => api.post(`api/resendMessage?id=${id}${hash ? "&hash=" + encodeURIComponent(hash) : ""}`)

@@ -15,7 +15,7 @@
         <el-form-item label="备注">
           <el-input v-model="notificationConfig['comment']" placeholder="无备注"/>
         </el-form-item>
-        <el-form-item label="通知状态">
+        <el-form-item v-if="notificationConfig.notificationType !== 'OPEN_LIST_UPLOAD'" label="通知状态">
           <el-checkbox-group v-model:model-value="notificationConfig['statusList']">
             <el-checkbox label="开始下载" value="DOWNLOAD_START"/>
             <el-checkbox label="下载完成" value="DOWNLOAD_END"/>
@@ -42,7 +42,7 @@
             />
           </div>
         </el-form-item>
-        <el-form-item label="重试">
+        <el-form-item v-if="notificationConfig.notificationType !== 'OPEN_LIST_UPLOAD'" label="重试">
           <el-input-number
               :min="0"
               :max="100"

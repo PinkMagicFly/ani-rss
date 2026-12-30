@@ -124,7 +124,7 @@ const selection = ref(new Set())
 let sequence = 0
 
 const states = {READY: '待处理', CLAIMED: '已领取', INTENT: '待确认', UNKNOWN: '待确认', ACCEPTED: '已接单',
-  SUCCEEDED: '已完成', PARTIAL: '部分完成', PENDING: '待完成', CANCELLED: '已取消', NONE: '无记录'}
+  SUCCEEDED: '已完成', PARTIAL: '部分完成', FAILED: '复制失败', PENDING: '待完成', CANCELLED: '已取消', NONE: '无记录'}
 const qbState = state => ['UNKNOWN', 'INTENT'].includes(state) ? '提交待确认'
     : state === 'ACCEPTED' ? '已提交' : states[state] || '未知'
 const flag = value => value == null ? '未知' : value ? '有' : '无'

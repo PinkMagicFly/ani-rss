@@ -8,7 +8,8 @@ import ani.rss.enums.ServerChanTypeEnum;
 import ani.rss.util.basic.HttpReq;
 import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.http.HttpResponse;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Map;
@@ -28,7 +29,8 @@ public class ServerChanNotification implements BaseNotification {
      */
     @Override
     public void test(NotificationConfig notificationConfig, Ani ani, String text, NotificationStatusEnum notificationStatusEnum) {
-        send(notificationConfig, ani, text, notificationStatusEnum);
+        if (!Boolean.TRUE.equals(send(notificationConfig, ani, text, notificationStatusEnum)))
+            throw new IllegalStateException("Server酱未确认成功");
     }
 
     private static final String MARKDOWN_STRING = "# <message>\n\n![<image>](<image>)";
@@ -47,55 +49,50 @@ public class ServerChanNotification implements BaseNotification {
         ServerChanTypeEnum type = notificationConfig.getServerChanType();
         String sendKey = notificationConfig.getServerChanSendKey();
         String apiUrl = notificationConfig.getServerChan3ApiUrl();
-        Boolean serverChanTitleAction = notificationConfig.getServerChanTitleAction();
+        boolean serverChanTitleAction = Boolean.TRUE.equals(notificationConfig.getServerChanTitleAction());
 
         Boolean flag = checkParam(type, sendKey, apiUrl);
         if (!flag) {
             return false;
         }
 
-        String title = "";
-        String image = ani.getImage();
-
-
-        title = truncateMessage(ani.getTitle(), serverChanTitleAction ? 10 : 15);
-        if (serverChanTitleAction) {
-            String action = notificationStatusEnum.getAction();
-            title = StrFormatter.format("{}#{}", action, ani.getTitle());
-        }
-
+        String title = serverChanTitleAction
+                ? StrFormatter.format("{}#{}", notificationStatusEnum.getAction(), ani.getTitle())
+                : truncateMessage(ani.getTitle(), 15);
         String notificationTemplate = replaceNotificationTemplate(ani, notificationConfig, text, notificationStatusEnum);
-        notificationTemplate = notificationTemplate.replace("\n", "\n\n");
-
-        String serverChanUrl = "";
-        String body = "";
         String desp = MARKDOWN_STRING
-                .replace("<message>", notificationTemplate)
-                .replace("<image>", image);
+                .replace("<message>", notificationTemplate.replace("\n", "\n\n"))
+                .replace("<image>", StrUtil.nullToEmpty(ani.getImage()));
+        Map<String, String> payload = new java.util.LinkedHashMap<>();
+        payload.put("title", redact(title));
+        payload.put("desp", redact(desp));
+        if (type == ServerChanTypeEnum.SERVER_CHAN_3) payload.put("tags", "ani-rss");
+        String serverChanUrl = type == ServerChanTypeEnum.SERVER_CHAN_3 ? apiUrl : type.getUrl().replace("<sendKey>", sendKey);
+        String body = GsonStatic.toJson(payload);
+        return HttpReq.post(serverChanUrl).setFollowRedirects(false)
+                .body(body).thenFunction(response -> {
+                    if (!response.isOk()) return false;
+                    JsonObject result = JsonParser.parseString(response.body()).getAsJsonObject();
+                    if (!result.has("code") && !result.has("errno")) return false;
+                    if (!validCodes(result)) return false;
+                    return !result.has("data") || !result.get("data").isJsonObject()
+                            || validCodes(result.getAsJsonObject("data"));
+                });
+    }
 
-        if (type.equals(ServerChanTypeEnum.SERVER_CHAN)) {
-            serverChanUrl = ServerChanTypeEnum.SERVER_CHAN.getUrl().replace("<sendKey>", sendKey);
-            body = GsonStatic.toJson(Map.of(
-                    "title", title,
-                    "desp", desp
-            ));
-        }
+    // Templates may contain cover or subscription URLs with signed query parameters.
+    private static String redact(String value) {
+        return value.replaceAll("(?i)https?://[^\\s()]+[?][^\\s()]*", "[已隐藏链接]")
+                .replaceAll("(?i)(?:token|authorization|api[_-]?key|sign|password)[:=]\\S+", "[已隐藏]");
+    }
 
-        if (type.equals(ServerChanTypeEnum.SERVER_CHAN_3)) {
-            serverChanUrl = apiUrl;
-            body = GsonStatic.toJson(Map.of(
-                    "title", title,
-                    "tags", "ani-rss",
-                    "desp", desp
-            ));
-        }
-
-        return HttpReq.post(serverChanUrl)
-                .body(body)
-                .thenFunction(HttpResponse::isOk);
+    private static boolean validCodes(JsonObject obj) {
+        return (!obj.has("code") || "0".equals(obj.get("code").toString()))
+                && (!obj.has("errno") || "0".equals(obj.get("errno").toString()));
     }
 
     private static Boolean checkParam(ServerChanTypeEnum type, String sendKey, String apiUrl) {
+        if (type == null) return false;
         if (type.equals(ServerChanTypeEnum.SERVER_CHAN)) {
             if (StrUtil.isBlank(sendKey)) {
                 log.warn("sendKey 不能为空");

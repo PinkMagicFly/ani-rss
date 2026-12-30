@@ -7,17 +7,17 @@ import {ref, computed, watch, reactive} from 'vue'
 import {compileScript, parse} from 'vue/compiler-sfc'
 
 // Compile the actual setup function. Only the listed imports exist in this context.
-async function preview(ani, previewAni, deleteTorrent, downloadRules) {
-  const source = readFileSync(new URL('../src/home/Preview.vue', import.meta.url), 'utf8')
+async function setup(name, props, http, onMounted) {
+  const source = readFileSync(new URL('../src/home/' + name + '.vue', import.meta.url), 'utf8')
   const {descriptor} = parse(source)
-  const {content} = compileScript(descriptor, {id: 'preview'})
+  const {content} = compileScript(descriptor, {id: name})
   const context = createContext({})
   const component = new SourceTextModule(content, {context})
   const imports = new Map([
-    ['vue', {ref, computed, watch}],
+    ['vue', {ref, computed, watch, onMounted}],
     ['element-plus', {ElMessage: {success() {}}}],
     ['@/other/Popconfirm.vue', {default: {}}],
-    ['@/js/http.js', {previewAni, deleteTorrent, downloadRules}]
+    ['@/js/http.js', http]
   ])
   await component.link(name => {
     const exports = imports.get(name)
@@ -27,7 +27,11 @@ async function preview(ani, previewAni, deleteTorrent, downloadRules) {
     }, {context})
   })
   await component.evaluate()
-  return component.namespace.default.setup({ani}, {expose() {}})
+  return component.namespace.default.setup(props, {expose() {}})
+}
+
+function preview(ani, previewAni, deleteTorrent, downloadRules) {
+  return setup('Preview', {ani}, {previewAni, deleteTorrent, downloadRules})
 }
 
 test('旧命名号整集禁下和新草稿逻辑集号均可独立解除', async () => {
@@ -206,4 +210,42 @@ test('已保存订阅等待回执，失败不改状态，冲突更新整批并�
   assert.equal(rows[3].episodeBanned, true)
   assert.equal(rows[1].torrentBanned, true)
   assert.equal(view.selected.value.length, 0)
+})
+
+test('上传与消息只加载本地记录，逐文件或逐事件执行指定操作', async () => {
+  const calls = []
+  const actions = ['retryUpload', 'continueUpload', 'resendMessage']
+  const data = actions.map((action, id) => ({action, id: id + 1, hash: 'sample'}))
+  const http = {deliveryTasks: async () => {
+    calls.push('load')
+    return {data}
+  }}
+  for (const action of actions) http[action] = async (hash, id) => {
+    calls.push([action, hash, id])
+    return {message: 'ok'}
+  }
+  const view = await setup('DeliveryTasks', {}, http, fn => fn())
+  await setImmediate()
+  assert.deepEqual(calls, ['load'])
+  for (const row of view.rows.value) {
+    await view.resume(row)
+    assert.deepEqual(calls.slice(-2), [[row.action, 'sample', row.id], 'load'])
+  }
+  assert.equal(view.status({status: 'UNKNOWN', external: 'copy-1'}), '查询暂停')
+  assert.equal(view.status({status: 'FAILED'}), '失败')
+  assert.equal(view.status({status: 'CANCELLED'}), '已取消')
+  await view.resume({action: null})
+  assert.equal(calls.length, 7)
+})
+
+test('补发失败后解除忙碌状态，不触发上传或自动重复补发', async () => {
+  let calls = 0
+  const view = await setup('DeliveryTasks', {}, {
+    deliveryTasks: async () => ({data: []}),
+    resendMessage: async () => { calls++; throw new Error('failed') }
+  }, fn => fn())
+  await setImmediate()
+  await assert.rejects(view.resume({action: 'resendMessage', hash: 'sample', id: 7}), /failed/)
+  assert.equal(view.busy.value, false)
+  assert.equal(calls, 1)
 })
