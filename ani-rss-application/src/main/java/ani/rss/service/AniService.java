@@ -2,9 +2,12 @@ package ani.rss.service;
 
 import ani.rss.entity.Ani;
 import ani.rss.entity.BgmInfo;
+import ani.rss.util.other.AniUtil;
 import ani.rss.util.other.BgmUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+
+import java.util.Objects;
 
 @Slf4j
 @Service
@@ -19,25 +22,21 @@ public class AniService {
      * @return 是否已发生更新
      */
     public Boolean updateTotalEpisodeNumber(Ani ani, BgmInfo bgmInfo, Boolean force) {
+        if (Boolean.TRUE.equals(ani.getTotalEpisodeNumberLocked())) return false;
         Integer totalEpisodeNumber = ani.getTotalEpisodeNumber();
-        if (!force) {
-            // 未开启强制更新
-            if (totalEpisodeNumber > 0) {
-                // 总集数不为 0
-                return false;
-            }
-        }
+        if (!Boolean.TRUE.equals(force) && totalEpisodeNumber != null && totalEpisodeNumber > 0) return false;
 
         String title = ani.getTitle();
 
         // 自动更新总集数信息
         int bgmEp = BgmUtil.getEps(bgmInfo);
-        if (bgmEp == totalEpisodeNumber) {
-            // 集数未发生改变
-            return false;
+        if (bgmEp <= 0) return false;
+        synchronized (AniUtil.class) {
+            if (Boolean.TRUE.equals(ani.getTotalEpisodeNumberLocked())
+                    || !Objects.equals(ani.getTotalEpisodeNumber(), totalEpisodeNumber)
+                    || Objects.equals(bgmEp, totalEpisodeNumber)) return false;
+            ani.setTotalEpisodeNumber(bgmEp);
         }
-
-        ani.setTotalEpisodeNumber(bgmEp);
 
         log.info("{} 总集数发生更新: {}", title, bgmEp);
         return true;

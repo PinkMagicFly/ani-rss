@@ -14,6 +14,25 @@ import java.util.Date;
 @Accessors(chain = true)
 @Schema(description = "下载项")
 public class Item implements Serializable {
+    private String episodeType;
+    private String sourceId;
+    private Double sourceEpisode;
+    private Integer offsetSnapshot;
+    private String scopeSnapshot;
+    private String rowId;
+    private String entryId;
+    private String skipReason;
+    private Boolean diskFile;
+    private Boolean historyMarker;
+    private Double logicalEpisode;
+    private Double markerEpisode;
+    private Boolean episodeBanned;
+    private Boolean torrentBanned;
+    private Boolean cached;
+    private String qbStatus;
+    private String uploadStatus;
+    private Boolean autoDownload;
+
     /**
      * 标题
      */

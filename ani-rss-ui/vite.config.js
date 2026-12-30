@@ -51,8 +51,7 @@ export default defineConfig({
     build: {
         rollupOptions: {
             input: {
-                main: path.resolve(__dirname, 'index.html'),
-                bgmOauthCallback: path.resolve(__dirname, 'bgm-oauth-callback.html')
+                main: path.resolve(__dirname, 'index.html')
             },
             output: {
                 codeSplitting: {
@@ -63,7 +62,7 @@ export default defineConfig({
                         },
                         {
                             name: 'utils',
-                            test: /node_modules[\\/](crypto-js|markdown-it|markdown-it-github-alerts)/,
+                            test: /node_modules[\\/](crypto-js)/,
                         },
                         {
                             name: 'element-icon',
@@ -72,10 +71,6 @@ export default defineConfig({
                         {
                             name: 'artplayer',
                             test: /node_modules[\\/](artplayer|artplayer-plugin-multiple-subtitles)/,
-                        },
-                        {
-                            name: 'shiki',
-                            test: /node_modules[\\/]shiki/,
                         },
                         {
                             name: 'element-plus',

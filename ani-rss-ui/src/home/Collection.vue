@@ -113,6 +113,8 @@
                   <el-input-number v-model:model-value="data.ani.customEpisodeGroupIndex"/>
                 </div>
               </el-form-item>
+              <details>
+                <summary>高级设置 · 下载位置和标签</summary>
               <el-form-item label="下载位置">
                 <div style="width: 100%;">
                   <el-input v-model:model-value="data.ani.downloadPath" :autosize="{ minRows: 2}"
@@ -129,6 +131,7 @@
               <el-form-item label="自定义标签">
                 <custom-tags :config="data.ani"/>
               </el-form-item>
+              </details>
               <el-form-item label="Torrent">
                 <el-tag v-if="data.filename" closable @close="()=>{
                 data.filename = ''
@@ -142,7 +145,7 @@
                 </el-tag>
                 <el-upload
                     v-else
-                    :action="`api/upload?type=getBase64&s=${authorization}`"
+                    action="api/upload?type=getBase64" :headers="{Authorization: authorization}"
                     :before-upload="beforeAvatarUpload"
                     :on-success="onSuccess"
                     :show-file-list="false"

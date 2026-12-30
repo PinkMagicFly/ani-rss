@@ -2,26 +2,20 @@ package ani.rss.controller;
 
 import ani.rss.annotation.Auth;
 import ani.rss.entity.Ani;
-import ani.rss.entity.BgmInfo;
 import ani.rss.entity.NotificationConfig;
+import ani.rss.entity.UploadConfig;
 import ani.rss.entity.web.Result;
 import ani.rss.enums.NotificationStatusEnum;
-import ani.rss.enums.NotificationTypeEnum;
-import ani.rss.notification.BaseNotification;
-import ani.rss.notification.TelegramNotification;
+import ani.rss.notification.ServerChanNotification;
+import ani.rss.service.OpenListClient;
 import ani.rss.util.other.AniUtil;
-import ani.rss.util.other.BgmUtil;
-import ani.rss.util.other.NotificationUtil;
-import ani.rss.util.other.TmdbUtils;
-import cn.hutool.core.util.ReflectUtil;
+import com.google.gson.JsonObject;
 import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
-import wushuo.tmdb.api.entity.Tmdb;
 
-import java.util.Map;
-import java.util.Optional;
+import static ani.rss.commons.GsonStatic.GSON;
 
 @RestController
 public class NotificationController extends BaseController {
@@ -29,31 +23,27 @@ public class NotificationController extends BaseController {
     @Auth
     @Operation(summary = "测试通知")
     @PostMapping("/testNotification")
-    public Result<Void> testNotification(@RequestBody NotificationConfig notificationConfig) {
-        NotificationTypeEnum notificationType = notificationConfig.getNotificationType();
-        Class<? extends BaseNotification> aClass = NotificationUtil.NOTIFICATION_MAP.get(notificationType);
-        BaseNotification baseNotification = ReflectUtil.newInstance(aClass);
-        Ani ani = AniUtil.createAni();
-        BgmInfo bgmInfo = BgmUtil.getBgmInfo("292970", true);
-        BgmUtil.toAni(bgmInfo, ani);
-
-        String image = ani.getImage();
-        String title = ani.getTitle();
-
-        ani.setCover(AniUtil.saveJpg(image))
-                .setCurrentEpisodeNumber(6)
-                .setTotalEpisodeNumber(12)
-                .setSubgroup("未知字幕组");
-
-        Optional<Tmdb> tmdb = TmdbUtils.getTmdbTv(title);
-
-        tmdb.ifPresent(ani::setTmdb);
-
+    public Result<Void> testNotification(@RequestBody JsonObject body) {
+        String type = body.has("notificationType") && body.get("notificationType").isJsonPrimitive()
+                ? body.get("notificationType").getAsString() : "";
+        if ("OPEN_LIST_UPLOAD".equals(type)) {
+            try {
+                new OpenListClient(GSON.fromJson(body, UploadConfig.class), 10000);
+                return Result.success("本机地址和密钥格式检查通过，未发起复制");
+            } catch (IllegalArgumentException e) {
+                return Result.error(e.getMessage());
+            }
+        }
+        if (!"SERVER_CHAN".equals(type)) return Result.error("仅支持 Server酱");
+        NotificationConfig notificationConfig = GSON.fromJson(body, NotificationConfig.class);
+        Ani ani = AniUtil.createAni().setSeason(1).setTitle("ani-rss 测试").setJpTitle("テスト")
+                .setTmdb(null).setBgmUrl("").setCurrentEpisodeNumber(6)
+                .setTotalEpisodeNumber(12).setSubgroup("测试字幕组");
         try {
-            baseNotification.test(notificationConfig, ani, "test", NotificationStatusEnum.DOWNLOAD_START);
+            new ServerChanNotification().test(notificationConfig, ani, "test", NotificationStatusEnum.DOWNLOAD_START);
             return Result.success();
         } catch (Exception e) {
-            return Result.error(e.getMessage());
+            return Result.error("通知测试失败");
         }
     }
 
@@ -64,13 +54,4 @@ public class NotificationController extends BaseController {
         NotificationConfig notificationConfig = NotificationConfig.createNotificationConfig();
         return Result.success(notificationConfig);
     }
-
-    @Auth
-    @Operation(summary = "获取TG最近消息")
-    @PostMapping("/getTgUpdates")
-    public Result<Map<String, String>> getUpdates(@RequestBody NotificationConfig notificationConfig) {
-        Map<String, String> map = TelegramNotification.getUpdates(notificationConfig);
-        return Result.success(map);
-    }
-
 }

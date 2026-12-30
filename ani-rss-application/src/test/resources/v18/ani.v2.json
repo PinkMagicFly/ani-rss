@@ -1,0 +1,49 @@
+[
+  {
+    "id": "sample-series",
+    "bgmUrl": "http://fixture.invalid/subject/1",
+    "title": "Orbit",
+    "season": 2,
+    "releaseDate": "2025-01-01 12:00:00",
+    "subgroup": "Primary",
+    "url": "http://fixture.invalid/rss/main",
+    "standbyRssList": [
+      {"label": "Mirror", "url": "http://fixture.invalid/rss/mirror", "offset": 0},
+      {"label": "Alternate", "url": "http://fixture.invalid/rss/alternate", "offset": 0}
+    ],
+    "offset": -27,
+    "offsetScope": "BOTH",
+    "notDownload": [1],
+    "downloadNew": false,
+    "totalEpisodeNumber": 13,
+    "enable": false,
+    "message": false,
+    "upload": false
+  },
+  {
+    "id": "sample-ova",
+    "bgmUrl": "http://fixture.invalid/subject/2",
+    "title": "Orbit Special",
+    "season": 1,
+    "releaseDate": "2025-02-01 12:00:00",
+    "url": "http://fixture.invalid/rss/ova",
+    "ova": true,
+    "enable": false,
+    "message": false,
+    "upload": false
+  },
+  {
+    "id": "sample-late",
+    "bgmUrl": "http://fixture.invalid/subject/3",
+    "title": "Late",
+    "season": 1,
+    "releaseDate": "2025-03-01 12:00:00",
+    "url": "http://fixture.invalid/rss/late",
+    "downloadNew": true,
+    "currentEpisodeNumber": 9,
+    "totalEpisodeNumber": 12,
+    "enable": false,
+    "message": false,
+    "upload": false
+  }
+]

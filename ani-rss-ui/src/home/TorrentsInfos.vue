@@ -1,11 +1,19 @@
 <template>
-  <el-dialog v-model="dialogVisible" center title="下载">
-    <div class="torrents-container">
+  <el-dialog v-model="dialogVisible" title="任务" :class="{recovering: mode !== 'NORMAL'}" width="min(1040px, 96vw)">
+    <el-alert v-if="mode !== 'NORMAL'" type="warning" :closable="false"
+              :title="mode === 'MANUAL' ? '手动恢复 · 可核对文件。清理、重试、日志与 qB 查询暂停。' : '恢复模式 · 文件操作、手动重试、清理、日志与 qB 查询暂停。'"/>
+    <el-radio-group v-model="tab" @change="getTorrentsInfos" class="torrents-header">
+      <el-radio-button value="delivery">本地记录</el-radio-button>
+      <el-radio-button value="qb" :disabled="mode !== 'NORMAL'">下载进度</el-radio-button>
+    </el-radio-group>
+    <DeliveryTasks :mode="mode" @logs="emit('logs', $event)" v-if="tab === 'delivery' && dialogVisible"/>
+    <div v-else class="torrents-container">
       <div class="torrents-header">
         <el-radio-group v-model="sortType" @change="changeSort">
           <el-radio-button v-for="sortType in sortTypeList" :value="sortType.value" :label="sortType.label"/>
         </el-radio-group>
       </div>
+      <el-button @click="getTorrentsInfos" :loading="busy">刷新下载进度</el-button>
       <el-empty v-if="!torrentsInfos.length" description="当前无下载任务" class="torrents-empty"/>
       <el-scrollbar v-else class="torrents-scrollbar">
         <el-card v-for="torrentsInfo in torrentsInfos"
@@ -37,9 +45,13 @@
 </template>
 
 <script setup>
+import DeliveryTasks from "./DeliveryTasks.vue"
 import {ref} from "vue";
 import * as http from "@/js/http.js";
 
+const props = defineProps(['mode'])
+const emit = defineEmits(['logs'])
+const tab = ref('delivery')
 // 记录排序方式
 let sortType = ref('name')
 
@@ -64,7 +76,7 @@ let dialogVisible = ref(false)
 
 let show = () => {
   dialogVisible.value = true
-  getTorrentsInfos()
+  tab.value = 'delivery'
 }
 
 let torrentsInfos = ref([])
@@ -85,20 +97,17 @@ let sortInfos = (infos) => {
   return infos;
 }
 
-let getTorrentsInfos = async () => {
-  while (dialogVisible.value) {
-    try {
-      let res = await http.torrentsInfos()
-      let infos = await res.data
-      torrentsInfos.value = sortInfos(infos)
-    } catch (_) {
-    }
-    await sleep(3000)
+const busy = ref(false)
+async function getTorrentsInfos() {
+  if (tab.value !== 'qb' || busy.value || props.mode !== 'NORMAL') return
+  busy.value = true
+  try {
+    torrentsInfos.value = sortInfos((await http.torrentsInfos()).data)
+  } catch {
+    torrentsInfos.value = []
+  } finally {
+    busy.value = false
   }
-}
-
-let sleep = ms => {
-  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 defineExpose({show})

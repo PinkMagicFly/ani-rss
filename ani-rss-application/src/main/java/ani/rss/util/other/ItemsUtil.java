@@ -1,6 +1,10 @@
 package ani.rss.util.other;
 
-import ani.rss.commons.CacheUtils;
+import ani.rss.service.DownloadCompletion;
+import ani.rss.state.DeliveryJournal;
+import ani.rss.state.SubscriptionRules;
+import ani.rss.state.DownloadJournal;
+import ani.rss.state.TorrentIdentity;
 import ani.rss.entity.Ani;
 import ani.rss.entity.Config;
 import ani.rss.entity.Item;
@@ -8,93 +12,117 @@ import ani.rss.entity.StandbyRss;
 import ani.rss.enums.NotificationStatusEnum;
 import ani.rss.enums.StringEnum;
 import ani.rss.util.basic.HttpReq;
-import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.date.DatePattern;
 import cn.hutool.core.date.DateTime;
 import cn.hutool.core.date.DateUnit;
 import cn.hutool.core.date.DateUtil;
-import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.lang.Assert;
 import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.util.*;
 import lombok.extern.slf4j.Slf4j;
 import org.w3c.dom.*;
+import org.xml.sax.InputSource;
+import org.xml.sax.helpers.DefaultHandler;
 
+import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.File;
+import java.io.StringReader;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
+import java.sql.SQLException;
 import java.util.function.Function;
 
 
 @Slf4j
 public class ItemsUtil {
 
-    /**
-     * 获取视频列表
-     *
-     * @param ani
-     * @return
-     */
-    public static synchronized List<Item> getItems(Ani ani) {
-        String url = ani.getUrl();
-        Config config = ConfigUtil.CONFIG;
-        String s = HttpReq.get(url)
-                .timeout(config.getRssTimeout() * 1000)
-                .thenFunction(res -> {
-                    HttpReq.assertStatus(res);
-                    return res.body();
-                });
-        String subgroup = StrUtil.blankToDefault(ani.getSubgroup(), "未知字幕组");
-        List<Item> items = new ArrayList<>(ItemsUtil.getItems(ani, s, new Item().setSubgroup(subgroup))
-                .stream()
-                .peek(item -> item.setMaster(true))
-                .toList());
-        items.sort(Comparator.comparingDouble(Item::getEpisode));
-        return items;
+    public record Feed(List<Item> items, int rawCount) {
+        public String status() {
+            return !items.isEmpty() ? "SUCCESS" : rawCount == 0 ? "EMPTY" : "FILTERED";
+        }
     }
 
-    public static synchronized List<Item> getStandbyItems(Ani ani, StandbyRss rss) {
-        Config config = ConfigUtil.CONFIG;
-        String s = HttpReq.get(rss.getUrl())
-                .timeout(config.getRssTimeout() * 1000)
-                .thenFunction(res -> {
-                    HttpReq.assertStatus(res);
-                    return res.body();
-                });
-        String subgroup = StrUtil.blankToDefault(rss.getLabel(), "未知字幕组");
+    public static final class FeedFailure extends IllegalStateException {
+        private FeedFailure(String reason) {
+            super(reason);
+        }
+    }
+
+    public static List<Item> getItems(Ani ani) {
+        return getItems(ani, false).items();
+    }
+
+    public static Feed getItems(Ani ani, boolean preview) {
+        return fetch(ani, ani.getUrl(), ani.getSubgroup(), true, preview);
+    }
+
+    public static List<Item> getStandbyItems(Ani ani, StandbyRss rss) {
+        return getStandbyItems(ani, rss, false).items();
+    }
+
+    public static Feed getStandbyItems(Ani ani, StandbyRss rss, boolean preview) {
         Ani clone = ObjUtil.clone(ani);
-        clone.setOffset(rss.getOffset());
-        if (Objects.nonNull(rss.getRssDownloadRuleName())) {
+        clone.setOffset(rss.getOffset()).setSourceId(rss.getSourceId());
+        if (rss.getRssDownloadRuleName() != null) {
             clone.setRssDownloadRuleName(rss.getRssDownloadRuleName());
         }
-        List<Item> items = new ArrayList<>(ItemsUtil.getItems(clone, s, new Item().setSubgroup(subgroup))
-                .stream()
-                .peek(item -> item.setMaster(false))
-                .toList());
-        items.sort(Comparator.comparingDouble(Item::getEpisode));
-        return items;
+        return fetch(clone, rss.getUrl(), rss.getLabel(), false, preview);
     }
 
-    /**
-     * 获取视频列表
-     *
-     * @param ani
-     * @param xml
-     * @return
-     */
+    private static Feed fetch(Ani ani, String url, String label, boolean master, boolean preview) {
+        String xml;
+        try {
+            xml = HttpReq.get(url)
+                    .timeout(ConfigUtil.CONFIG.getRssTimeout() * 1000)
+                    .thenFunction(res -> {
+                        if (!res.isOk()) throw new FeedFailure("HTTP " + res.getStatus());
+                        return res.body();
+                    });
+        } catch (FeedFailure e) {
+            throw e;
+        } catch (RuntimeException e) {
+            for (Throwable cause = e; cause != null; cause = cause.getCause())
+                if (cause instanceof java.net.SocketTimeoutException) throw new FeedFailure("TIMEOUT");
+            throw new FeedFailure("NETWORK");
+        }
+        Item prototype = new Item().setSubgroup(StrUtil.blankToDefault(label, "未知字幕组")).setMaster(master);
+        try {
+            Feed feed = parse(ani, xml, prototype, preview);
+            feed.items().sort(Comparator.comparingDouble(Item::getEpisode));
+            return feed;
+        } catch (RuntimeException e) {
+            throw new FeedFailure("PARSE");
+        }
+    }
+
+    private static Element channel(String xml) {
+        try {
+            var factory = DocumentBuilderFactory.newInstance();
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            var parser = factory.newDocumentBuilder();
+            // Suppress SAX's default stderr output, which can quote the response.
+            parser.setErrorHandler(new DefaultHandler());
+            Element root = parser.parse(new InputSource(new StringReader(xml.replaceFirst("^\\uFEFF", "").stripLeading()))).getDocumentElement();
+            if ("rss".equals(root.getNodeName())) {
+                Element channel = XmlUtil.getElement(root, "channel");
+                if (channel != null && channel.getParentNode() == root) return channel;
+            }
+        } catch (Exception ignored) {
+            // Do not expose the XML or subscription URL to callers.
+        }
+        throw new FeedFailure("PARSE");
+    }
+
     public static List<Item> getItems(Ani ani, String xml, Item newItem) {
+        return parse(ani, xml, newItem, false).items();
+    }
+
+    private static Feed parse(Ani ani, String xml, Item newItem, boolean preview) {
+        int rawCount = 0;
         List<String> exclude = ani.getExclude();
         List<String> match = ani.getMatch();
 
         List<Item> items = new ArrayList<>();
 
-        Assert.notBlank(xml, "xml is blank");
-        boolean isXml = StrUtil.startWith(xml, '<');
-        Assert.isTrue(isXml, "xml error");
-
-        Document document = XmlUtil.readXML(xml);
-        Node channel = document.getElementsByTagName("channel").item(0);
-        NodeList childNodes = channel.getChildNodes();
+        NodeList childNodes = channel(xml).getChildNodes();
         Config config = ConfigUtil.CONFIG;
         List<String> globalExcludeList = config.getExclude();
         Boolean globalExclude = ani.getGlobalExclude();
@@ -105,10 +133,12 @@ public class ItemsUtil {
             if (!nodeName.equals("item")) {
                 continue;
             }
+            rawCount++;
             String itemTitle = "";
             String torrent = "";
             String length = "";
             String infoHash = "";
+            String guid = "";
 
             String size = "0MB";
 
@@ -130,20 +160,8 @@ public class ItemsUtil {
                             .map(Node::getNodeValue)
                             .filter(NumberUtil::isLong)
                             .orElse("1");
-
-                    if (ReUtil.contains(StringEnum.MAGNET_REG, torrent)) {
-                        infoHash = ReUtil.get(StringEnum.MAGNET_REG, torrent, 1);
-                    }
-                    if (ReUtil.contains(StringEnum.ED2K_REG, torrent)) {
-                        infoHash = ReUtil.get(StringEnum.ED2K_REG, torrent, 3);
-                    }
                 }
-
-                if ("guid".equals(itemChildNodeName)) {
-                    if (ReUtil.isMatch("^([a-z]|[0-9])+$", itemChild.getTextContent())) {
-                        infoHash = itemChild.getTextContent();
-                    }
-                }
+                if ("guid".equals(itemChildNodeName)) guid = itemChild.getTextContent().trim();
 
                 if ("nyaa:infoHash".equals(itemChildNodeName)) {
                     infoHash = itemChild.getTextContent();
@@ -178,7 +196,7 @@ public class ItemsUtil {
 
                 if (itemChildNodeName.equals("link")) {
                     String link = itemChild.getTextContent();
-                    if (!link.endsWith(".torrent")) {
+                    if (!link.toLowerCase(Locale.ROOT).matches(".*[.]torrent([?#].*)?|magnet:.*")) {
                         continue;
                     }
                     torrent = link;
@@ -190,9 +208,12 @@ public class ItemsUtil {
                 continue;
             }
 
-            if (StrUtil.isBlank(infoHash)) {
-                infoHash = FileUtil.mainName(torrent);
-            }
+            String hash = TorrentIdentity.hash(torrent);
+            if (hash == null) hash = TorrentIdentity.hash(infoHash);
+            if (hash == null) hash = TorrentIdentity.hash(guid);
+            String entry = !guid.isBlank() && TorrentIdentity.hash(guid) == null ? guid : torrent;
+            String entryId = hash == null || !entry.equals(torrent)
+                    ? "entry:" + SubscriptionRules.stable(ani.getSourceId(), entry) : null;
 
             try {
                 if (StrUtil.isNotBlank(length) && size.equals("0MB")) {
@@ -203,9 +224,6 @@ public class ItemsUtil {
                 log.warn(e.getMessage());
             }
 
-            infoHash = infoHash.toLowerCase();
-            infoHash = URLUtil.decode(infoHash);
-
             Item addNewItem = ObjectUtil.clone(newItem);
             String resolvedSubgroup = RssDownloadRuleUtil.resolveSubgroup(ani, itemTitle, newItem.getSubgroup());
 
@@ -214,7 +232,8 @@ public class ItemsUtil {
                     .setTitle(itemTitle)
                     .setReName(itemTitle)
                     .setTorrent(torrent)
-                    .setInfoHash(infoHash)
+                    .setInfoHash(hash)
+                    .setEntryId(entryId)
                     .setSize(size)
                     .setSubgroup(resolvedSubgroup)
                     .setPubDate(pubDate);
@@ -261,31 +280,19 @@ public class ItemsUtil {
         items = items.stream()
                 .filter(item -> {
                     try {
-                        return RenameUtil.rename(ani, item);
+                        return RenameUtil.rename(ani, item, preview);
                     } catch (Exception e) {
-                        log.error("解析rss视频集次出现问题");
-                        log.error(e.getMessage(), e);
+                        log.warn("RSS 集次解析失败 {}", e.getClass().getSimpleName());
                     }
                     return false;
                 }).toList();
-        return preferMandarinItems(items);
+        // Keep alternatives until the scheduler has applied the latest bans.
+        return new Feed(new ArrayList<>(items), rawCount);
     }
 
-    private static List<Item> preferMandarinItems(List<Item> items) {
-        if (CollUtil.isEmpty(items)) {
-            return List.of();
-        }
-        Map<String, List<Item>> grouped = new LinkedHashMap<>();
-        for (Item item : items) {
-            grouped.computeIfAbsent(item.getEpisode().toString(), key -> new ArrayList<>()).add(item);
-        }
-        return grouped.values()
-                .stream()
-                .map(group -> group.stream()
-                        .filter(item -> isMandarinRelated(item.getTitle()))
-                        .findFirst()
-                        .orElse(group.get(0)))
-                .toList();
+    public static List<Item> preferMandarinItems(List<Item> items) {
+        return items.stream().sorted(Comparator.comparingDouble(Item::getEpisode)
+                .thenComparing(item -> !isMandarinRelated(item.getTitle()))).toList();
     }
 
     private static boolean isMandarinRelated(String title) {
@@ -295,83 +302,29 @@ public class ItemsUtil {
         return ReUtil.contains("国语|國語|国配|國配|普通话|普通話|中配|华语|華語|Mandarin|mandarin|中文配音", title);
     }
 
-    public static synchronized List<Integer> omitList(Ani ani) {
-        ArrayList<Integer> list = new ArrayList<>();
-        Config config = ConfigUtil.CONFIG;
-        Boolean omit = config.getOmit();
-        if (!omit) {
-            return list;
-        }
-
-        if (!ani.getOmit()) {
-            return list;
-        }
-
-        Boolean ova = ani.getOva();
-        if (ova) {
-            return list;
-        }
-
-        TreeSet<Integer> episodes = episodeMarkerNumbers(ani);
-        if (episodes.isEmpty()) {
-            return list;
-        }
-
-        int max = episodes.last();
-        int min = episodes.first();
-        if (max == min) {
-            return list;
-        }
-
-        for (int ep = min; ep <= max; ep++) {
-            if (episodes.contains(ep)) {
-                // 包含该集
-                continue;
-            }
-            if (50 < list.size()) {
-                // 防止list过多
-                return list;
-            }
-            list.add(ep);
-        }
-        return list;
+    private static boolean checkOmissions(Ani ani) {
+        return Boolean.TRUE.equals(ConfigUtil.CONFIG.getOmit()) && Boolean.TRUE.equals(ani.getOmit())
+                && !Boolean.TRUE.equals(ani.getOva());
     }
 
-    public static synchronized TreeSet<Integer> episodeMarkerNumbers(Ani ani) {
-        TreeSet<Integer> episodes = new TreeSet<>();
-        File torrentDir = TorrentUtil.getTorrentDir(ani);
-        File[] markerFiles = torrentDir.listFiles(file ->
-                file.isFile()
-                        && StrUtil.endWithIgnoreCase(file.getName(), ".episode")
-                        && ReUtil.contains(StringEnum.SEASON_REG, file.getName()));
-        if (ArrayUtil.isEmpty(markerFiles)) {
-            return episodes;
-        }
+    public static TreeSet<Integer> episodeMarkerNumbers(Ani ani) {
+        File dir = TorrentUtil.torrentDirectory(ConfigUtil.getConfigDir(), ani);
+        File[] files = dir.listFiles(file -> file.isFile() && StrUtil.endWithIgnoreCase(file.getName(), ".episode"));
+        if (files == null) return new TreeSet<>();
+        return markerNumbers(ani.getSeason(), Arrays.stream(files).map(File::getName).toList());
+    }
 
-        int season = ani.getSeason();
-        for (File markerFile : markerFiles) {
-            String name = markerFile.getName();
+    private static TreeSet<Integer> markerNumbers(int season, Collection<String> files) {
+        TreeSet<Integer> episodes = new TreeSet<>();
+        for (String name : files) {
+            if (!StrUtil.endWithIgnoreCase(name, ".episode")) continue;
             String seasonStr = ReUtil.get(StringEnum.SEASON_REG, name, 1);
             String episodeStr = ReUtil.get(StringEnum.SEASON_REG, name, 2);
-            if (StrUtil.isBlank(seasonStr) || StrUtil.isBlank(episodeStr)) {
-                continue;
-            }
-            if (season != Integer.parseInt(seasonStr)) {
-                continue;
-            }
-            episodes.add(Double.valueOf(episodeStr).intValue());
+            if (seasonStr == null || episodeStr == null || season != Double.parseDouble(seasonStr)) continue;
+            double number = Double.parseDouble(episodeStr);
+            if (number == Math.rint(number) && number < Integer.MAX_VALUE) episodes.add((int) number);
         }
         return episodes;
-    }
-
-    public static synchronized boolean episodeMarkersCompleted(Ani ani) {
-        Integer totalEpisodeNumber = ani.getTotalEpisodeNumber();
-        if (Objects.isNull(totalEpisodeNumber) || totalEpisodeNumber < 1) {
-            return false;
-        }
-
-        TreeSet<Integer> episodes = episodeMarkerNumbers(ani);
-        return episodes.size() == totalEpisodeNumber;
     }
 
     /**
@@ -379,9 +332,8 @@ public class ItemsUtil {
      *
      * @param ani
      */
-    public static synchronized void omit(Ani ani) {
-        Config config = ConfigUtil.CONFIG;
-        List<Integer> list = omitList(ani);
+    public static synchronized void omit(Ani ani, List<Integer> list) {
+        if (!checkOmissions(ani)) return;
 
         if (list.isEmpty()) {
             return;
@@ -394,36 +346,23 @@ public class ItemsUtil {
 
         Integer season = ani.getSeason();
         String title = ani.getTitle();
-        String id = ani.getId();
-
-        ArrayList<String> sList = new ArrayList<>();
+        Map<Integer, String> missing = new LinkedHashMap<>();
 
         for (Integer ep : list) {
             String s = StrFormatter.format("缺少集数 {} S{}E{}", title, String.format("%02d", season), String.format("%02d", ep));
-            String key = StrFormatter.format("omit:{}:ep-{}", id, ep);
-            if (CacheUtils.containsKey(key)) {
-                // 一天内已经提醒过了
-                continue;
-            }
-            log.info(s);
-            // 缓存一天 不重复发送
-            CacheUtils.put(key, s, TimeUnit.DAYS.toMillis(1));
-            sList.add(s);
+            missing.put(ep, s);
         }
-
-        if (sList.isEmpty()) {
-            return;
-        }
-
-        NotificationUtil.send(config, ani, CollUtil.join(sList, "\n"), NotificationStatusEnum.OMIT);
+        remind(ani, NotificationStatusEnum.OMIT, missing);
     }
 
-    public static int currentEpisodeNumber(Ani ani) {
-        TreeSet<Integer> episodes = episodeMarkerNumbers(ani);
-        if (episodes.isEmpty()) {
-            return 0;
+    private static void remind(Ani ani, NotificationStatusEnum event, Map<Integer, String> lines) {
+        if (lines.isEmpty() || DownloadCompletion.selected(ani, event) == null) return;
+        try {
+            new DeliveryJournal(DownloadJournal.store()).remind(ani.getId(), ani.getSeason(), event,
+                    ani.getSubgroup(), lines, System.currentTimeMillis());
+        } catch (SQLException e) {
+            log.warn("{} 提醒登记失败", event);
         }
-        return episodes.last();
     }
 
     /**
@@ -474,20 +413,8 @@ public class ItemsUtil {
                         return;
                     }
 
-                    String id = ani.getId();
-                    String title = ani.getTitle();
-
-                    String text = StrFormatter.format("检测到{}, 已摸鱼{}天", title, day);
-
-                    String key = StrFormatter.format("procrastinating:{}", id);
-
-                    if (CacheUtils.containsKey(key)) {
-                        // 一天内已经提醒过了
-                        return;
-                    }
-
-                    CacheUtils.put(key, text, TimeUnit.DAYS.toMillis(1));
-                    NotificationUtil.send(config, ani, text, NotificationStatusEnum.PROCRASTINATING);
+                    String text = StrFormatter.format("检测到{}, 已摸鱼{}天", ani.getTitle(), day);
+                    remind(ani, NotificationStatusEnum.PROCRASTINATING, Map.of(0, text));
                 });
     }
 

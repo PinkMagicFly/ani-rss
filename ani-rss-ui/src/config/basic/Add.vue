@@ -20,26 +20,16 @@
       <div>
         <el-switch v-model="props.config.tmdbId"/>
         <br>
-        <el-checkbox
-            :disabled="!props.config.tmdbId"
-            v-model="props.config.tmdbIdPlexMode"
-            label="Plex Mode"
-        />
-        <br>
         <el-text class="mx-1" size="small">
-          自动获取tmdbId, 如: 女仆冥土小姐。 [tmdbid=242143]
+          有关联时附加 TMDB ID，例如 女仆冥土小姐。 [tmdbid=242143]
         </el-text>
       </div>
     </el-form-item>
-    <el-form-item label="TMDB标题">
+    <el-form-item label="资料补全">
       <div>
-        <el-switch v-model:model-value="props.config.tmdb"/>
+        <el-text size="small">优先使用 Bangumi。名称或封面缺失时才查询 TMDB。</el-text>
         <br>
-        <el-text class="mx-1" size="small">
-          自动使用TMDB的标题
-        </el-text>
-        <br>
-        <el-checkbox v-model="props.config['tmdbAnime']" label="仅获取动漫"/>
+        <el-checkbox v-model="props.config.tmdbAnime" label="按名称搜索 TMDB 时仅匹配动画"/>
       </div>
     </el-form-item>
     <el-form-item label="TMDB语言">
@@ -60,9 +50,6 @@
           <el-checkbox v-model="props.config['tmdbRomaji']" label="优先获取罗马音"/>
         </div>
       </div>
-    </el-form-item>
-    <el-form-item label="自动刮削">
-      <el-switch v-model:model-value="props.config['scrape']"/>
     </el-form-item>
     <el-form-item label="开启全局排除">
       <el-switch v-model:model-value="props.config.enabledExclude" :disabled="props.config.importExclude"/>
@@ -89,7 +76,7 @@
         </div>
       </div>
     </el-form-item>
-    <el-form-item label="自动上传">
+    <el-form-item label="新订阅自动上传">
       <el-switch v-model="props.config['upload']"/>
     </el-form-item>
     <el-form-item label="自动替换">

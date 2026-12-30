@@ -56,7 +56,7 @@ public class TmdbUtils {
                 if (tmdb.isEmpty() && isMovieFallbackCandidate(ani)) {
                     tmdb = getTmdbMovie(name);
                     if (tmdb.isPresent()) {
-                        // 单话作品补查到电影条目后，后续刮削需要走电影分支
+                        // 单话作品匹配电影条目后按剧场版处理
                         ani.setOva(true);
                         log.info("{} TMDB TV未匹配到，回退到电影条目 {}", ani.getTitle(), tmdb.get().getId());
                     }
@@ -100,19 +100,14 @@ public class TmdbUtils {
         Config config = ConfigUtil.CONFIG;
 
         boolean titleYear = config.getTitleYear();
-        if (titleYear) {
+        if (titleYear && tmdb.getDate() != null) {
             title = RenameUtil.renameDel(title, false);
             title = StrFormatter.format("{} ({})", title, DateUtil.year(tmdb.getDate()));
         }
 
         boolean tmdbId = config.getTmdbId();
-        boolean tmdbIdPlexMode = config.getTmdbIdPlexMode();
-        if (tmdbId) {
-            if (tmdbIdPlexMode) {
-                title = StrFormatter.format("{} {tmdb-{}}", title, tmdb.getId());
-            } else {
-                title = StrFormatter.format("{} [tmdbid={}]", title, tmdb.getId());
-            }
+        if (tmdbId && StrUtil.isNotBlank(tmdb.getId())) {
+            title = StrFormatter.format("{} [tmdbid={}]", title, tmdb.getId());
         }
         return RenameUtil.getName(title);
     }
@@ -346,17 +341,6 @@ public class TmdbUtils {
      */
     public static List<TmdbGroup> getTmdbGroup(Tmdb tmdb) {
         return TMDB_UTIL.getTmdbGroup(tmdb);
-    }
-
-    /**
-     * 获取图片
-     *
-     * @param tmdb     tmdb
-     * @param tmdbType 类型
-     * @return
-     */
-    public static TmdbImages getTmdbImages(Tmdb tmdb, TmdbTypeEnum tmdbType) {
-        return TMDB_UTIL.getTmdbImages(tmdb, tmdbType);
     }
 
     public static Optional<Tmdb> getTmdb(Tmdb tmdb, TmdbTypeEnum tmdbTypeEnum) {

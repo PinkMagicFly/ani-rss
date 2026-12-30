@@ -14,14 +14,10 @@
         <div class="spacer-12"/>
         <div class="flex justify-space-between">
           <el-checkbox v-model:model-value="props.config.autoTrackersUpdate" label="每天1:00自动更新"/>
-          <el-button :loading="trackersUpdateLoading" bg icon="Refresh" @click="trackersUpdate">更新
+          <el-button :disabled="!config.downloadToolType" :loading="trackersUpdateLoading" bg icon="Refresh" @click="trackersUpdate">更新
           </el-button>
         </div>
-        <div>
-          <el-text class="mx-1" size="small">
-            该功能暂不支持 Transmission
-          </el-text>
-        </div>
+        <el-text v-if="!config.downloadToolType">请先配置 qBittorrent</el-text>
       </div>
     </el-form-item>
   </el-form>

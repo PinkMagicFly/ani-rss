@@ -1,6 +1,5 @@
 package ani.rss.download;
 
-import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.FileUtils;
 import ani.rss.commons.GsonStatic;
 import ani.rss.entity.Ani;
@@ -10,6 +9,10 @@ import ani.rss.entity.TorrentsInfo;
 import ani.rss.enums.StringEnum;
 import ani.rss.enums.TorrentsTags;
 import ani.rss.service.DownloadService;
+import ani.rss.state.DownloadJournal;
+import ani.rss.state.LocalFiles;
+import ani.rss.state.StateStore;
+import ani.rss.util.other.TorrentUtil;
 import ani.rss.util.basic.HttpReq;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.io.FileUtil;
@@ -58,8 +61,9 @@ public class qBittorrent implements BaseDownload {
 
         return HttpReq.get(host + "/api/v2/torrents/files")
                 .form("hash", hash)
+                .setFollowRedirects(false)
                 .thenFunction(res -> {
-                    HttpReq.assertStatus(res);
+                    if (res.getStatus() != 200) throw new IllegalStateException("qB 文件清单不可用");
                     return GsonStatic.fromJsonList(res.body(), FileEntity.class).stream()
                             .filter(fileEntity -> {
                                 if (!filter) {
@@ -119,9 +123,7 @@ public class qBittorrent implements BaseDownload {
                         return "Ok.".equalsIgnoreCase(body);
                     });
         } catch (Exception e) {
-            String message = ExceptionUtils.getMessage(e);
-            log.error(message, e);
-            log.error("登录 qBittorrent 失败 {}", message);
+            log.error("登录 qBittorrent 失败 {}", e.getClass().getSimpleName());
         }
         return false;
     }
@@ -161,44 +163,55 @@ public class qBittorrent implements BaseDownload {
                 .form("seedingTimeLimit", seedingTimeLimit)
                 .form("inactiveSeedingTimeLimit", inactiveSeedingTimeLimit);
 
-        String extName = FileUtil.extName(torrentFile);
-        if ("txt".equals(extName)) {
-            httpRequest
-                    .form("paused", false)
-                    .form("stopped", false)
-                    .form("urls", FileUtil.readUtf8String(torrentFile));
-        } else {
-            if (torrentFile.length() > 0) {
-                // 开启了重命名则在重命名后再开始下载
-                httpRequest.form("paused", rename)
-                        .form("stopped", rename)
-                        .form("torrents", torrentFile);
-            } else {
-                httpRequest
-                        .form("paused", false)
-                        .form("stopped", false)
-                        .form("urls", "magnet:?xt=urn:btih:" + FileUtil.mainName(torrentFile));
+        StateStore store = DownloadJournal.store();
+        StateStore.Claim claim = null;
+        try {
+            String hash;
+            synchronized (LocalFiles.class) {
+                hash = TorrentUtil.payloadHash(torrentFile);
+                if (hash == null || !hash.equalsIgnoreCase(item.getInfoHash())) return false;
+                if ("txt".equals(FileUtil.extName(torrentFile))) {
+                    httpRequest.form("paused", false).form("stopped", false)
+                            .form("urls", FileUtil.readUtf8String(torrentFile).trim());
+                } else {
+                    httpRequest.form("paused", rename).form("stopped", rename)
+                            .form("torrents", FileUtil.readBytes(torrentFile), hash + ".torrent");
+                }
             }
-        }
-        httpRequest.thenFunction(HttpResponse::isOk);
-
-        String hash = FileUtil.mainName(torrentFile);
-
-        for (int i = 0; i < 3; i++) {
-            ThreadUtil.sleep(1000 * 10);
-            List<TorrentsInfo> torrentsInfos = getTorrentsInfos();
-            Optional<TorrentsInfo> optionalTorrentsInfo = torrentsInfos
-                    .stream()
-                    .filter(torrentsInfo ->
-                            torrentsInfo.getHash().equals(hash) ||
-                                    torrentsInfo.getName().equals(name)
-                    )
-                    .findFirst();
-            if (optionalTorrentsInfo.isPresent()) {
-                return true;
+            if (!DownloadJournal.resolved(ani, item)) return false;
+            claim = DownloadJournal.begin(store, ani, item, savePath).orElse(null);
+            if (claim == null) return false;
+            // The lookup may be slow. Rule changes during it invalidate the lease before the POST.
+            if (present(host, hash)) {
+                store.cancelReady(claim.id(), "QB_EXISTS");
+                return false;
             }
+            if (!DownloadJournal.send(store, claim, ani, item, httpRequest)) return false;
+            for (int i = 0; i < 3; i++) {
+                if (i > 0) ThreadUtil.sleep(1000);
+                if (present(host, hash)) return store.accepted(claim, hash, System.currentTimeMillis());
+            }
+            store.uncertain(claim, "QB_UNCONFIRMED");
+        } catch (Exception e) {
+            if (claim != null) {
+                try {
+                    if (!store.uncertain(claim, "QB_UNCONFIRMED")) store.cancelReady(claim.id(), "QB_LOOKUP_FAILED");
+                } catch (java.sql.SQLException ignored) {
+                    // Expired INTENT is recovered as UNKNOWN.
+                }
+            }
+            log.warn("下载未提交或提交待确认 {}", e.getClass().getSimpleName());
         }
         return false;
+    }
+
+    public static boolean present(String host, String hash) {
+        return HttpReq.get(host + "/api/v2/torrents/info").form("hashes", hash).thenFunction(response -> {
+            HttpReq.assertStatus(response);
+            for (JsonElement row : GsonStatic.fromJson(response.body(), JsonArray.class))
+                if (hash.equalsIgnoreCase(row.getAsJsonObject().get("hash").getAsString())) return true;
+            return false;
+        });
     }
 
     /**
@@ -240,16 +253,14 @@ public class qBittorrent implements BaseDownload {
         String host = config.getDownloadToolHost();
         try {
             return HttpReq.get(host + "/api/v2/torrents/info")
+                    .setFollowRedirects(false)
                     .thenFunction(res -> {
+                        if (res.getStatus() != 200) throw new IllegalStateException("qB 任务清单不可用");
                         List<TorrentsInfo> torrentsInfoList = new ArrayList<>();
                         JsonArray jsonElements = GsonStatic.fromJson(res.body(), JsonArray.class);
                         for (JsonElement jsonElement : jsonElements) {
                             JsonObject jsonObject = jsonElement.getAsJsonObject();
                             String tags = jsonObject.get("tags").getAsString();
-
-                            if (StrUtil.isBlank(tags)) {
-                                continue;
-                            }
 
                             String hash = jsonObject.get("hash").getAsString();
                             String name = jsonObject.get("name").getAsString();
@@ -387,29 +398,7 @@ public class qBittorrent implements BaseDownload {
             return false;
         }
 
-        Ani ani = aniOpt.get();
-
-        List<String> priorityKeywords = getPriorityKeywords(config, ani);
-
         List<FileEntity> files = files(torrentsInfo, true, config);
-
-        if (!priorityKeywords.isEmpty()) {
-            files = files.stream()
-                    .sorted(Comparator.comparingInt(file -> {
-                        String fileName = file.getName();
-                        int minIndex = Integer.MAX_VALUE;
-                        for (int i = 0; i < priorityKeywords.size(); i++) {
-                            String priorityKeyword = priorityKeywords.get(i);
-                            if (!fileName.contains(priorityKeyword)) {
-                                continue;
-                            }
-                            minIndex = Math.min(minIndex, i);
-                        }
-                        return minIndex;
-                    }))
-                    .toList();
-        }
-
         List<String> names = files.stream()
                 .map(FileEntity::getName)
                 .toList();
@@ -578,6 +567,7 @@ public class qBittorrent implements BaseDownload {
     @Accessors(chain = true)
     public static class FileEntity {
         private Integer index;
+        private Double progress;
         private String name;
         private Long size;
         /**
@@ -585,21 +575,4 @@ public class qBittorrent implements BaseDownload {
          */
         private Integer priority;
     }
-
-    private static List<String> getPriorityKeywords(Config config, Ani ani) {
-        Boolean priorityKeywordsEnable = config.getPriorityKeywordsEnable();
-        Boolean customPriorityKeywordsEnable = ani.getCustomPriorityKeywordsEnable();
-
-        if (customPriorityKeywordsEnable) {
-            return ani.getCustomPriorityKeywords();
-        }
-
-        if (priorityKeywordsEnable) {
-            return config.getPriorityKeywords();
-        }
-
-        return new ArrayList<>();
-    }
-
-
 }

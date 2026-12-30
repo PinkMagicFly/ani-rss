@@ -5,11 +5,11 @@
 
     <groupId>ani.rss</groupId>
     <artifactId>ani-rss</artifactId>
-    <version>3.0.24</version>
+    <version>v1.12</version>
 
     <name>ani-rss</name>
     <inceptionYear>2025</inceptionYear>
-    <description>基于RSS自动追番、订阅、下载、刮削</description>
+    <description>基于RSS自动追番、订阅、下载</description>
     <url>https://docs.wushuo.top</url>
     <organization>
         <name>wushuo894</name>
@@ -37,12 +37,7 @@
             <dependency>
                 <groupId>ani.rss</groupId>
                 <artifactId>ani-rss-ui</artifactId>
-                <version>${project.parent.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.commonmark</groupId>
-                <artifactId>commonmark</artifactId>
-                <version>0.28.0</version>
+                <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.springdoc</groupId>
@@ -58,11 +53,6 @@
                 <groupId>ebml.reader</groupId>
                 <artifactId>ebml-reader</artifactId>
                 <version>1.0.0</version>
-            </dependency>
-            <dependency>
-                <groupId>com.sun.mail</groupId>
-                <artifactId>jakarta.mail</artifactId>
-                <version>2.0.2</version>
             </dependency>
             <dependency>
                 <groupId>io.github.biezhi</groupId>
@@ -123,11 +113,6 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-compiler-plugin</artifactId>
                     <version>3.15.0</version>
-                </plugin>
-                <plugin>
-                    <groupId>com.akathist.maven.plugins.launch4j</groupId>
-                    <artifactId>launch4j-maven-plugin</artifactId>
-                    <version>2.7.0</version>
                 </plugin>
                 <plugin>
                     <groupId>org.codehaus.mojo</groupId>

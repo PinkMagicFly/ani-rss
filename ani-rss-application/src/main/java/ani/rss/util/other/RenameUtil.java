@@ -23,6 +23,10 @@ public class RenameUtil {
     public static final String REG_STR = "(.*|\\[.*])(( - |Vol |[Ee][Pp]?)\\d+(\\.5)?( ?\\(\\d+\\))?|【\\d+(\\.5)?】|\\[\\d+(\\.5)?( ?\\(\\d+\\))?( ?[vV]\\d)?( ?END)?( ?完)?( ?FIN)?]|第\\d+(\\.5)?[话話集]( - END)?|^\\[TOC].* \\d+|^六四位元字幕组.*★\\d+(\\.5)?★)";
 
     public static Boolean rename(Ani ani, Item item) {
+        return rename(ani, item, false);
+    }
+
+    static Boolean rename(Ani ani, Item item, boolean preview) {
         Config config = ConfigUtil.CONFIG;
 
         int offset = ani.getOffset();
@@ -30,7 +34,9 @@ public class RenameUtil {
         String title = ani.getTitle();
         Boolean ova = ani.getOva();
 
+        item.setSourceId(ani.getSourceId()).setScopeSnapshot(ani.getOffsetScope()).setOffsetSnapshot(offset);
         if (ova) {
+            item.setSourceEpisode(1.0).setLogicalEpisode(1.0).setMarkerEpisode(1.0).setOffsetSnapshot(0);
             title = renameDel(title);
             item.setReName(title);
             return true;
@@ -51,6 +57,11 @@ public class RenameUtil {
         // 去除结尾的 8 位 Hash
         itemTitle = itemTitle.replaceAll("\\[([A-Z]|\\d){8}]$", "").trim();
 
+        String special = ReUtil.get("(?i)(?<![a-z])(SP|OVA|OAD)(?![a-z])", itemTitle, 1);
+        if (special != null || ReUtil.contains("总集篇|總集篇|総集編|特别篇|特別篇", itemTitle))
+            item.setEpisodeType(special == null ? "SP" : special.toUpperCase(Locale.ROOT));
+        if (ReUtil.contains("(?i)合集|全集|合輯|全套|\\bbatch\\b|(?<!\\d)\\d{1,3} *[-~～] *\\d{1,3}(?!\\d)", itemTitle))
+            item.setEpisodeType("PACK");
         String e;
         // 是否使用自定义剧规则
         if (customEpisode) {
@@ -59,6 +70,10 @@ public class RenameUtil {
             e = ReUtil.get(REG_STR, itemTitle, 2);
         }
 
+        if (StrUtil.isBlank(e) && item.getEpisodeType() != null) {
+            e = ReUtil.get("(?i)(?:SP|OVA|OAD) *([0-9]+)", itemTitle, 1);
+            if (e == null) e = "0";
+        }
         if (StrUtil.isBlank(e)) {
             return false;
         }
@@ -72,6 +87,9 @@ public class RenameUtil {
         double renameEpisode = sourceEpisode + (isOffsetRename(ani) ? offset : 0);
         double markerEpisode = sourceEpisode + (isOffsetEpisode(ani) ? offset : 0);
         item
+                .setSourceEpisode(sourceEpisode)
+                .setLogicalEpisode(sourceEpisode + offset)
+                .setMarkerEpisode(markerEpisode)
                 .setEpisode(renameEpisode)
                 .setEpisodeMarkerToken(getSeasonEpisodeToken(season, markerEpisode));
 
@@ -111,13 +129,15 @@ public class RenameUtil {
         renameTemplate = renameTemplate.replace("${tmdbid}", tmdbId);
         renameTemplate = renameTemplate.replace("${title}", title);
 
-        renameTemplate = replaceEpisodeTitle(renameTemplate, renameEpisode, ani);
+        if (!preview) renameTemplate = replaceEpisodeTitle(renameTemplate, renameEpisode, ani);
 
-        String bgmId = BgmUtil.getSubjectId(ani);
-        renameTemplate = renameTemplate.replace("${bgmId}", bgmId);
+        if (renameTemplate.contains("${bgmId}")) {
+            String bgmId = preview ? previewSubjectId(ani) : BgmUtil.subjectForTemplate(ani);
+            renameTemplate = renameTemplate.replace("${bgmId}", bgmId);
+        }
 
         if (renameTemplate.contains("${jpTitle}")) {
-            String jpTitle = getJpTitle(ani);
+            String jpTitle = preview ? StrUtil.blankToDefault(ani.getJpTitle(), "${jpTitle}") : getJpTitle(ani);
             renameTemplate = renameTemplate.replace("${jpTitle}", jpTitle);
         }
 
@@ -142,6 +162,11 @@ public class RenameUtil {
         return true;
     }
 
+    // Do not resolve missing metadata over the network in a preview.
+    public static String previewSubjectId(Ani ani) {
+        return StrUtil.blankToDefault(ReUtil.get("/([0-9]+)/?$", ani.getBgmUrl(), 1), "${bgmId}");
+    }
+
     private static boolean isOffsetRename(Ani ani) {
         String offsetScope = StrUtil.blankToDefault(ani.getOffsetScope(), Ani.OFFSET_SCOPE_BOTH);
         return !Ani.OFFSET_SCOPE_EPISODE.equals(offsetScope);
@@ -152,7 +177,7 @@ public class RenameUtil {
         return !Ani.OFFSET_SCOPE_RENAME.equals(offsetScope);
     }
 
-    private static String getSeasonEpisodeToken(int season, double episode) {
+    public static String getSeasonEpisodeToken(int season, double episode) {
         String episodeFormat = String.format("%02d", (int) episode);
         if (ItemsUtil.is5(episode)) {
             episodeFormat = episodeFormat + ".5";
@@ -249,6 +274,7 @@ public class RenameUtil {
      * @return 日语标题
      */
     public static String getJpTitle(Ani ani) {
+        if (StrUtil.isBlank(ani.getBgmUrl())) return StrUtil.blankToDefault(ani.getJpTitle(), ani.getTitle());
         return Opt.ofNullable(ani)
                 .map(Ani::getJpTitle)
                 .filter(StrUtil::isNotBlank)

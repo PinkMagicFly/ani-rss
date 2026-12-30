@@ -1,39 +1,20 @@
 package ani.rss;
 
-import ani.rss.util.other.TemplateUtil;
-import org.commonmark.node.Node;
-import org.commonmark.parser.Parser;
-import org.commonmark.renderer.html.HtmlRenderer;
+import ani.rss.entity.NotificationConfig;
+import ani.rss.enums.NotificationStatusEnum;
+import ani.rss.notification.ServerChanNotification;
+import ani.rss.util.other.AniUtil;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
 
-import java.util.Map;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-@SpringBootTest
 class AniRssApplicationTests {
-
     @Test
-    void mailTest() {
-        Parser parser = Parser.builder().build();
-        Node document = parser.parse("""
-                # 测试
-                ## 测试
-                ### 测试
-                __测试__
-                **测试111111111111111111111111111111111111111111111111111**
-                """);
-        HtmlRenderer renderer = HtmlRenderer.builder().build();
-        String render = renderer.render(document);
-
-        Map<String, Object> map = Map.of(
-                "render", render,
-                "image", "https://lain.bgm.tv/pic/cover/l/99/17/292970_mxMxx.jpg",
-                "mailImage", true
-        );
-
-        String html = TemplateUtil.render("mail.html", map);
-
-        System.out.println(html);
+    void serverChanTemplate() {
+        var channel = NotificationConfig.createNotificationConfig().setComment("测试")
+                .setNotificationTemplate("${comment} ${action} ${title} ${seasonFormat} ${episodeFormat} ${text}");
+        var ani = AniUtil.createAni().setTitle("Orbit").setSeason(2);
+        assertEquals("测试 下载完成 Orbit 02 03 S02E03", new ServerChanNotification()
+                .replaceNotificationTemplate(ani, channel, "S02E03", NotificationStatusEnum.DOWNLOAD_END));
     }
-
 }

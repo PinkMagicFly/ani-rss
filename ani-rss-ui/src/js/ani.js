@@ -23,20 +23,24 @@ export let aniData = {
     "ova": false,
     "pinyin": "",
     "enable": true,
-    "currentEpisodeNumber": 10,
-    "totalEpisodeNumber": 12,
+    "currentEpisodeNumber": 0,
+    "totalEpisodeNumber": 0,
+    "totalEpisodeNumberLocked": false,
     "themoviedbName": "",
     "type": "mikan",
     "bgmUrl": "",
     "customDownloadPath": false,
     "downloadPath": "",
-    "score": 8,
+    "score": 0,
     "customEpisode": false,
     "customEpisodeStr": "",
     "customEpisodeGroupIndex": 0,
     "omit": true,
-    "downloadNew": false,
+    "downloadNew": true,
     "notDownload": [],
+    "episodeBans": [],
+    "torrentBans": [],
+    "ruleRevision": 0,
     "tmdb": {
         "id": "0",
         "name": "",
@@ -50,7 +54,7 @@ export let aniData = {
     "lastRssCheckTime": 0,
     "customRssScheduleEnable": false,
     "rssScheduleWeeks": [],
-    "rssScheduleTime": "20:00",
+    "rssScheduleTime": "",
     "lastRssScheduleTriggerTime": 0,
     "autoDeleteLocalFilesEnable": true,
     "autoDeleteLocalFilesHours": 2,
@@ -58,9 +62,38 @@ export let aniData = {
     "message": true,
     "customUploadEnable": false,
     "customUploadPathTarget": "",
-    "completed": false,
-    "customCompleted": false,
-    "customCompletedPathTemplate": "",
     "customTags": [],
     "customTagsEnable": false
+}
+
+// Only initialize new drafts. Explicit server defaults (including false) take precedence.
+export function newSubscription(data) {
+    const draft = {...data}
+    draft.totalEpisodeNumberLocked ??= false
+    draft.downloadNew ??= true
+    draft.omit ??= true
+    draft.message ??= true
+    draft.upload ??= true
+    draft.autoDeleteLocalFilesEnable ??= true
+    draft.autoDeleteLocalFilesHours ??= 2
+    if (!draft.customRssScheduleEnable || !validSchedule(draft)) {
+        draft.customRssScheduleEnable = false
+        draft.rssScheduleTime = ''
+    }
+    return draft
+}
+
+export function validSchedule({rssScheduleWeeks: days, rssScheduleTime: time}) {
+    return !!days?.length && days.every(day => Number.isInteger(day) && day >= 1 && day <= 7)
+        && /^([01]\d|2[0-3]):[0-5]\d$/.test(time)
+}
+
+export function overrides(ani) {
+    return [['下载目录', ani.customDownloadPath], ['上传目录', ani.customUploadEnable],
+        ['重命名', ani.customRenameTemplateEnable], ['标签', ani.customTagsEnable]]
+        .filter(([, enabled]) => enabled).map(([label]) => label).join('、')
+}
+
+export function subscriptionData({progressSummary, progressLabel, progressIssues, lastDownloadFormat, ...data}) {
+    return data
 }

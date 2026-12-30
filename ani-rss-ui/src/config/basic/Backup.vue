@@ -1,71 +1,52 @@
 <template>
-  <input id="backup-file" hidden="hidden" type="file" @change="changeFile">
-  <div class="content flex">
-    <el-button bg @click="exportConfig" icon="Upload">导出设置</el-button>
-    <el-button bg @click="importConfig" icon="Download">导入设置</el-button>
-  </div>
+  <p>备份包含已保存的设置、订阅、任务和认证信息，请妥善保管。未保存的编辑不会导出。</p>
+  <input ref="file" hidden type="file" accept=".zip" @change="restore">
+  <el-button :disabled="busy" @click="download">导出设置</el-button>
+  <el-button :disabled="busy" @click="file.click()">导入设置</el-button>
 </template>
 <script setup>
-import {authorization} from "@/js/global.js";
-import * as http from "@/js/http.js"
-import {ElMessage, ElMessageBox} from "element-plus";
-import {markRaw} from "vue";
-import {WarnTriangleFilled} from "@element-plus/icons-vue";
+import {ref} from 'vue'
+import {ElMessage, ElMessageBox} from 'element-plus'
+import {authorization} from '@/js/global.js'
+import {importConfig} from '@/js/http.js'
 
-let importConfig = () => {
-  ElMessageBox.confirm(
-      `<strong style="color: var(--el-color-danger);">
-        将会覆盖掉现有的设置、订阅、下载记录, 是否执意继续?
-       </strong>`,
-      '警告',
-      {
-        dangerouslyUseHTMLString: true,
-        confirmButtonText: '继续',
-        confirmButtonClass: 'is-text is-has-bg el-button--danger',
-        cancelButtonText: '取消',
-        cancelButtonClass: 'is-text is-has-bg',
-        type: 'warning',
-        icon: markRaw(WarnTriangleFilled),
-      }
-  )
-      .then(() => {
-        let element = document.querySelector('#backup-file');
-        element.click();
-      })
+const file = ref()
+const busy = defineModel('busy')
+async function restore() {
+  const selected = file.value.files[0]
+  file.value.value = ''
+  if (!selected || busy.value) return
+  busy.value = true
+  try {
+    await ElMessageBox.confirm(`备份文件 ${selected.name}（文件修改时间 ${new Date(selected.lastModified).toLocaleString()}）。请核对备份时间点。导入会覆盖现有设置、订阅和任务，可能恢复已删除的记录，未保存的编辑也会丢失。`, '确认导入备份？',
+        {type: 'warning', confirmButtonText: '确认导入'})
+    const result = await importConfig(selected)
+    if (result.code !== 200) return ElMessage.error('导入失败，请检查备份和版本')
+    location.reload()
+  } catch (error) {
+    if (error instanceof Error) ElMessage.error('导入失败')
+  } finally {
+    busy.value = false
+  }
 }
-
-let changeFile = () => {
-  let element = document.querySelector('#backup-file');
-  http.importConfig(element.files[0])
-      .then(res => {
-        let {code, message} = res
-        if (code !== 200) {
-          ElMessage.error(message)
-          return
-        }
-        ElMessage.success(message)
-        setTimeout(() => {
-          location.reload();
-        }, 1000)
-      })
+async function download() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const response = await fetch('api/exportConfig', {headers: {Authorization: authorization.value}})
+    if (!response.ok || response.headers.get('content-type')?.includes('json')) throw new Error()
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(await response.blob())
+    link.download = 'ani-rss-backup.zip'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+  } catch {
+    ElMessage.error('备份导出失败')
+  } finally {
+    busy.value = false
+  }
 }
-
-let exportConfig = () => {
-  let element = document.createElement('a');
-  element.href = `api/exportConfig?s=${authorization.value}`
-
-  document.body.appendChild(element);
-
-  element.click();
-
-  document.body.removeChild(element);
-}
-
-let props = defineProps(['config'])
 </script>
 <style scoped>
-.content {
-  width: 100%;
-  justify-content: center;
-}
+p { margin-bottom: 20px; line-height: 1.8; }
 </style>

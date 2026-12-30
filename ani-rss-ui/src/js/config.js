@@ -12,14 +12,13 @@ export let configData = {
     "ratioLimit": -2,
     "seedingTimeLimit": -2,
     "inactiveSeedingTimeLimit": -2,
-    "downloadPathTemplate": "/Users/wushuo/Movies/番剧/${letter}/${title}/Season ${season}",
-    "ovaDownloadPathTemplate": "/Users/wushuo/Movies/剧场版/${letter}/${title}",
+    "downloadPathTemplate": "/downloads/${title}/Season ${season}",
+    "ovaDownloadPathTemplate": "/downloads/OVA/${title}",
     "customTags": [],
     "delayedDownload": 0,
     "scoreShow": true,
-    "rssSleepMinutes": 15,
+    "rssSleepMinutes": 30,
     "renameSleepSeconds": 10,
-    "gcSleep": 10,
     "rename": true,
     "rss": true,
     "rssTimeout": 20,
@@ -28,7 +27,6 @@ export let configData = {
     "awaitStalledUP": true,
     "delete": false,
     "deleteStandbyRSSOnly": false,
-    "deleteFiles": false,
     "offset": false,
     "titleYear": false,
     "autoDisabled": false,
@@ -61,14 +59,12 @@ export let configData = {
     "bgmJpName": false,
     "tmdb": false,
     "tmdbId": false,
-    "tmdbIdPlexMode": false,
     "tmdbLanguage": "zh-CN",
     "tmdbRomaji": false,
     "ipWhitelist": false,
     "ipWhitelistStr": "",
     "showPlaylist": true,
     "omit": true,
-    "bgmToken": "",
     "apiKey": "",
     "weekShow": true,
     "downloadNew": false,
@@ -81,50 +77,23 @@ export let configData = {
     "autoTrackersUpdate": false,
     "trackersUpdateUrls": "https://cf.trackerslist.com/best.txt",
     "notificationTemplate": "",
-    "autoUpdate": false,
-    "alistHost": "",
-    "alistToken": "",
-    "alistPath": "/115/Media/番剧/${letter}/${title}/Season ${season}",
-    "alistOvaPath": "/115/Media/剧场版/${letter}/${title}",
-    "alist": false,
-    "alistRetry": 5,
-    "alistTask": true,
     "version": "",
     "bgmImage": "large",
-    "customCss": "",
-    "customJs": "",
     "customEpisode": false,
     "customEpisodeStr": "",
     "customEpisodeGroupIndex": 0,
-    "provider": "115 Cloud",
     "upload": true,
     "upLimit": 0,
     "dlLimit": 0,
-    "expirationTime": 0,
-    "outTradeNo": "",
-    "verifyExpirationTime": false,
-    "tryOut": false,
     "procrastinating": false,
     "procrastinatingDay": 14,
-    "github": "None",
-    "customGithub": false,
-    "customGithubUrl": "",
-    "githubToken": "",
-    "alistRefresh": false,
-    "alistRefreshDelayed": 0,
     "updateTotalEpisodeNumber": false,
     "forceUpdateTotalEpisodeNumber": false,
-    "alistDownloadTimeout": 60,
-    "alistDownloadRetryNumber": 5,
-    "tvShowNfo": false,
     "configBackup": false,
     "configBackupDay": 7,
     "showLastDownloadTime": false,
-    "completed": false,
-    "completedPathTemplate": "/Users/wushuo/Movies/已完结番剧/${letter}/${title}/Season ${season}",
-    "notificationConfigList": [],
-    "priorityKeywordsEnable": false,
-    "priorityKeywords": [],
+    "uploadSettings": [],
+    "messageSettings": [],
     "procrastinatingMasterOnly": true,
     "limitLoginAttempts": true,
     "buildInfo": '',
@@ -132,4 +101,32 @@ export let configData = {
     "reverseProxyTrustIpListEnabled": false,
     "subtitleIndependentFolderEnabled": false,
     "subtitleIndependentFolderName": "Subs"
+}
+
+export const events = {
+    DOWNLOAD_START: '开始下载', DOWNLOAD_END: '下载完成', ERROR: '错误',
+    OMIT: '缺集', PROCRASTINATING: '摸鱼检测', COMPLETED: '订阅完结'
+}
+
+export function missingFields(row, upload) {
+    const fields = upload ? {
+        openListUploadHost: '本机地址', openListUploadApiKey: 'API Key', openListUploadPath: '上传目录',
+        openListUploadLocalPathPrefix: '下载路径前缀', openListUploadLocalOpenListPathPrefix: '挂载路径前缀'
+    } : row.serverChanType === 'SERVER_CHAN' ? {serverChanSendKey: 'SendKey'}
+        : row.serverChanType === 'SERVER_CHAN_3' ? {serverChan3ApiUrl: 'API URL'} : {serverChanType: '版本'}
+    const missing = Object.entries(fields).filter(([key]) => !row[key]?.trim()).map(([, label]) => label)
+    if (!upload && !row.statusList?.length) missing.push('消息事件')
+    return missing.length ? '缺少' + missing.join('、') : ''
+}
+
+export function channelHint(config, upload, ani) {
+    const rows = config?.[upload ? 'uploadSettings' : 'messageSettings']
+    const selected = rows?.find(row => row.enable)
+    if (!selected) return rows?.length ? '全局渠道未启用' : '全局渠道未配置'
+    const missing = missingFields(selected, upload)
+    if (missing) return missing
+    if (!upload) return selected.statusList.map(key => events[key]).join('、')
+    if (ani?.ova && !ani.customUploadEnable && !selected.openListUploadOvaPath) return '缺少剧场版上传目录'
+    if (!selected.openListUploadNoOverwriteConfirmed) return '未确认防覆盖，仅登记文件'
+    return ani?.customUploadEnable ? '使用本订阅上传目录' : '使用全局上传目录'
 }

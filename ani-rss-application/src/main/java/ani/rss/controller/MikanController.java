@@ -1,5 +1,6 @@
 package ani.rss.controller;
 
+import ani.rss.state.LocalFiles;
 import ani.rss.annotation.Auth;
 import ani.rss.commons.GsonStatic;
 import ani.rss.entity.Global;
@@ -149,8 +150,9 @@ public class MikanController extends BaseController {
 
         getImg(img, is -> {
             try {
-                FileUtil.writeFromStream(is, imgFile, true);
-
+                synchronized (LocalFiles.class) {
+                    FileUtil.writeFromStream(is, imgFile, true);
+                }
                 response.setContentType(contentType);
                 response.setContentLengthLong(imgFile.length());
 

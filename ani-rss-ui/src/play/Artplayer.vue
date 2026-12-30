@@ -1,6 +1,7 @@
 <template>
   <div>
     <div class="art-app"></div>
+    <p>外部播放器需具备独立访问权限，链接不附带登录凭据。</p>
     <div>
       <el-button bg text @click="openUrl(`potplayer://${playItem.src}`)">
         <template #icon>

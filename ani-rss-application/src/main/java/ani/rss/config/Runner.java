@@ -1,9 +1,8 @@
 package ani.rss.config;
 
-import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.MavenUtils;
 import ani.rss.service.TaskService;
-import ani.rss.util.other.AniUtil;
+import ani.rss.state.LocalFiles;
 import ani.rss.util.other.ConfigUtil;
 import cn.hutool.core.net.NetUtil;
 import cn.hutool.core.util.RuntimeUtil;
@@ -27,17 +26,24 @@ public class Runner implements ApplicationRunner {
     @Value("${server.port}")
     private String port;
 
+    void initialize() throws Exception {
+        RecoveryMode.setCurrent(RecoveryMode.BOOTING);
+        RecoveryMode mode = RecoveryMode.read(ConfigUtil.getConfigDir().toPath());
+        LocalFiles.live().startup();
+        ConfigUtil.load();
+        ani.rss.state.SubscriptionDeletion.live().recover(mode == RecoveryMode.NORMAL);
+        if (mode == RecoveryMode.NORMAL) ConfigUtil.backup();
+        taskService.start(mode);
+        RecoveryMode.setCurrent(mode);
+        log.info("运行模式 {}", mode);
+    }
+
     @Override
     public void run(@NonNull ApplicationArguments args) {
         try {
-            ConfigUtil.load();
-            ConfigUtil.backup();
-
-            AniUtil.load();
-            taskService.start();
-            String version = MavenUtils.getVersion();
-            log.info("version {}", version);
-
+            initialize();
+            String build = MavenUtils.getBuildInfo();
+            log.info("ANI-RSS {}", build.isEmpty() ? MavenUtils.getVersion() : build.replace('\n', ' '));
 
             for (String ip : NetUtil.localIpv4s()) {
                 InetSocketAddress inetSocketAddress = new InetSocketAddress(ip, Integer.parseInt(port));
@@ -46,8 +52,9 @@ public class Runner implements ApplicationRunner {
                 }
             }
         } catch (Exception e) {
-            String message = ExceptionUtils.getMessage(e);
-            log.error(message, e);
+            String reason = e instanceof java.sql.SQLException || e instanceof java.io.IOException
+                    || e instanceof IllegalArgumentException ? e.getMessage() : e.getClass().getSimpleName();
+            log.error("启动失败，未启动调度 {}", reason);
             System.exit(1);
         }
         RuntimeUtil.addShutdownHook(() -> log.info("程序退出..."));

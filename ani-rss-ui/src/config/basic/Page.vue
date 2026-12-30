@@ -1,23 +1,4 @@
 <template>
-  <el-dialog v-model="jsDialogVisible" align-center center title="自定义JS" width="800">
-    <el-input v-model:model-value="props.config['customJs']" :rows="6"
-              type="textarea"/>
-    <div class="flex justify-end full-width mt-8">
-      <el-link type="primary" href="https://github.com/wushuo894/ani-rss-css"
-               target="_blank">更多CSS
-      </el-link>
-    </div>
-    <div class="flex justify-end full-width mt-8">
-      <el-button bg icon="Close" text @click="jsDialogVisible = false">关闭</el-button>
-    </div>
-  </el-dialog>
-  <el-dialog v-model="cssDialogVisible" align-center center title="自定义CSS" width="800">
-    <el-input v-model:model-value="props.config['customCss']" :rows="6"
-              type="textarea"/>
-    <div class="flex justify-end full-width mt-8">
-      <el-button bg icon="Close" text @click="cssDialogVisible = false">关闭</el-button>
-    </div>
-  </el-dialog>
   <el-form label-width="auto"
            class="form-full-width"
            @submit="(event)=>{
@@ -71,26 +52,12 @@
       <el-checkbox v-model="props.config.showPlaylist" label="显示视频列表"/>
       <el-checkbox v-model="props.config.showLastDownloadTime" label="显示更新时间"/>
     </el-form-item>
-    <el-form-item label="自定义">
-      <el-button bg @click="jsDialogVisible = true">
-        <template #icon>
-          <Js/>
-        </template>
-        JavaScript
-      </el-button>
-      <el-button bg @click="cssDialogVisible = true">
-        <template #icon>
-          <Css3Alt/>
-        </template>
-        CSS
-      </el-button>
-    </el-form-item>
   </el-form>
 </template>
 
 <script setup>
 import {ref} from "vue";
-import {Adjust, Css3Alt, Js, Moon, Sun} from "@vicons/fa";
+import {Adjust, Moon, Sun} from "@vicons/fa";
 import {color, colorChange, maxContentWidth, store} from "@/js/global.js";
 
 let predefineColors = ref([
@@ -102,8 +69,6 @@ let predefineColors = ref([
   '#A5B18D', '#E8662A', '#AB5D50'
 ])
 
-let jsDialogVisible = ref(false)
-let cssDialogVisible = ref(false)
 
 let props = defineProps(['config'])
 </script>

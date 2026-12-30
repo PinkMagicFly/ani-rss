@@ -26,6 +26,16 @@ public class RenameCacheUtil {
     private static Connection connection;
     private static SqlConnRunner sqlConnRunner;
 
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(RenameCacheUtil::close));
+    }
+
+    public static synchronized void close() {
+        DbUtil.close(connection);
+        connection = null;
+        sqlConnRunner = null;
+    }
+
     private static synchronized void connection() {
         if (Objects.nonNull(connection)) {
             return;
@@ -44,7 +54,6 @@ public class RenameCacheUtil {
 
             sqlConnRunner = DbUtil.newSqlConnRunner(connection);
 
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> DbUtil.close(connection)));
         } catch (Exception e) {
             log.error(e.getMessage(), e);
             throw new RuntimeException(e);

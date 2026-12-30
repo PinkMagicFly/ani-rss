@@ -1,8 +1,9 @@
 import {ElMessage} from "element-plus";
+import {safeText} from "./logs.js"
 import {authorization} from "@/js/global.js";
 
-let post = async (url, body) => {
-    return await fetch_(url, 'POST', body);
+let post = async (url, body, headers) => {
+    return await fetch_(url, 'POST', body, headers);
 }
 
 let get = async (url) => {
@@ -17,8 +18,8 @@ let put = async (url, body) => {
     return await fetch_(url, 'PUT', body);
 }
 
-let fetch_ = async (url, method, body) => {
-    let headers = {}
+let fetch_ = async (url, method, body, extra) => {
+    let headers = {...extra}
     if (authorization.value) {
         headers['Authorization'] = authorization.value
     }
@@ -31,6 +32,10 @@ let fetch_ = async (url, method, body) => {
         headers: headers
     })
         .then(res => res.json())
+        .catch(() => {
+            ElMessage.error('无法读取服务器响应，请稍后重试')
+            throw new Error('请求失败')
+        })
         .then(res => {
             let {code, message, t} = res
 
@@ -42,6 +47,7 @@ let fetch_ = async (url, method, body) => {
                 return res
             }
 
+            message = safeText(message || "请求失败")
             ElMessage.error(message)
             if (code === 403) {
                 authorization.value = ''

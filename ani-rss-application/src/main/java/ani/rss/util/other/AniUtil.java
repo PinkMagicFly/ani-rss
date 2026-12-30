@@ -1,33 +1,24 @@
 package ani.rss.util.other;
 
-import ani.rss.commons.FileUtils;
-import ani.rss.commons.GsonStatic;
 import ani.rss.entity.*;
-import ani.rss.service.ClearService;
-import ani.rss.service.DownloadService;
+import ani.rss.state.LocalFiles;
+import ani.rss.state.Settings;
 import ani.rss.util.basic.HttpReq;
-import cn.hutool.core.bean.BeanUtil;
-import cn.hutool.core.bean.copier.CopyOptions;
-import cn.hutool.core.date.DatePattern;
 import cn.hutool.core.date.DateTime;
-import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.io.resource.ResourceUtil;
 import cn.hutool.core.lang.Assert;
-import cn.hutool.core.thread.ThreadUtil;
-import cn.hutool.core.util.ObjectUtil;
 import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.core.util.URLUtil;
 import cn.hutool.crypto.SecureUtil;
-import cn.hutool.extra.spring.SpringUtil;
 import cn.hutool.http.HttpUtil;
-import cn.hutool.json.JSONUtil;
 import lombok.extern.slf4j.Slf4j;
 import wushuo.tmdb.api.entity.Tmdb;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -56,92 +47,48 @@ public class AniUtil {
      * 加载订阅
      */
     public static void load() {
-        File configFile = getAniFile();
-
-        if (!configFile.exists()) {
-            FileUtil.writeUtf8String(GsonStatic.toJson(ANI_LIST), configFile);
-        }
-        String s = FileUtil.readUtf8String(configFile);
-        List<Ani> anis = GsonStatic.fromJsonList(s, Ani.class);
-
-        CopyOptions copyOptions = CopyOptions
-                .create()
-                .setIgnoreNullValue(true)
-                .setOverride(false);
-
-        ANI_LIST.clear();
-        for (Ani ani : anis) {
-            Date releaseDate = ani.getReleaseDate();
-            if (Objects.isNull(releaseDate)) {
-                releaseDate = new Date();
-                try {
-                    Integer year = ani.getYear();
-                    Integer month = ani.getMonth();
-                    Integer date = ani.getDate();
-                    String format = StrUtil.format("{}-{}-{}", year, month, date);
-                    releaseDate = DateUtil.parse(format, DatePattern.NORM_DATE_PATTERN);
-                } catch (Exception ignored) {
-                }
-                ani.setReleaseDate(releaseDate);
-            }
-
-            String image = ani.getImage();
-            saveJpg(image);
-
-            Ani newAni = AniUtil.createAni();
-            BeanUtil.copyProperties(newAni, ani, copyOptions);
-            ANI_LIST.add(ani);
-        }
-        log.debug("加载订阅 共{}项", ANI_LIST.size());
-    }
-
-    /**
-     * 将订阅配置保存到磁盘
-     */
-    public static synchronized void sync() {
-        File configFile = getAniFile();
-        log.debug("保存订阅 {}", configFile);
         try {
-            String json = GsonStatic.toJson(ANI_LIST);
-            File temp = new File(configFile + ".temp");
-            FileUtil.del(temp);
-            FileUtil.writeUtf8String(json, temp);
-            FileUtils.move(temp.toPath(), configFile.toPath());
-            log.debug("保存成功 {}", configFile);
+            LocalFiles.live().startup();
+            Settings.Batch batch = Settings.load(ConfigUtil.getConfigDir().toPath(), new LinkedHashSet<>());
+            ConfigUtil.CONFIG.setBatchId(batch.config().getBatchId()).setSchemaVersion(batch.config().getSchemaVersion());
+            ANI_LIST.clear();
+            ANI_LIST.addAll(batch.subscriptions());
         } catch (Exception e) {
-            log.error("保存失败 {}", configFile);
-            log.error(e.getMessage(), e);
+            throw new IllegalStateException("加载订阅失败", e);
         }
     }
 
-    /**
-     * 获取动漫信息
-     *
-     * @param url
-     * @return
-     */
-    public static Ani getAni(String url, String type, String bgmUrl) {
+    public static synchronized void sync() {
+        LocalFiles.live().saveSubscriptions(ConfigUtil.CONFIG.getBatchId(), ANI_LIST);
+    }
+
+    public static synchronized void replaceSubscriptions(List<Ani> next) {
+        LocalFiles.live().saveSubscriptions(ConfigUtil.CONFIG.getBatchId(), next);
+        ANI_LIST.clear();
+        ANI_LIST.addAll(next);
+    }
+
+    public static Ani getAni(String url, String type, String bgmUrl, String tmdbUrl, String title, List<String> notes) {
         Config config = ConfigUtil.CONFIG;
         type = StrUtil.blankToDefault(type, "mikan");
-        String subgroupId = MikanUtil.getSubgroupId(url);
-
-        Ani ani = AniUtil.createAni();
-        ani.setUrl(url.trim());
-
+        String subject = SubscriptionMetadata.bangumi(bgmUrl);
+        var link = SubscriptionMetadata.tmdb(tmdbUrl);
+        Ani ani = createAni().setUrl(url.trim()).setType(type).setSubgroup("未知字幕组");
         if ("mikan".equals(type)) {
             try {
-                MikanUtil.getMikanInfo(ani, subgroupId);
-            } catch (Exception e) {
-                throw new RuntimeException("获取失败");
+                MikanUtil.getMikanInfo(ani, MikanUtil.getSubgroupId(url));
+            } catch (RuntimeException e) {
+                if (subject.isEmpty() && link == null && StrUtil.isBlank(title))
+                    throw new SubscriptionMetadata.InputError("蜜柑资料暂不可用，请提供条目链接或名称");
+                notes.add("蜜柑资料暂不可用，请核对字幕组");
             }
-        } else {
-            ani.setBgmUrl(bgmUrl)
-                    .setSubgroup("未知字幕组");
         }
-
-        BgmInfo bgmInfo = BgmUtil.getBgmInfo(ani, true);
-
-        BgmUtil.toAni(bgmInfo, ani);
+        if (!subject.isEmpty()) {
+            if (StrUtil.isNotBlank(ani.getBgmUrl()) && !subject.equals(SubscriptionMetadata.bangumi(ani.getBgmUrl())))
+                notes.add("已采用手填 Bangumi 链接，请核对蜜柑关联");
+            ani.setBgmUrl(subject);
+        }
+        SubscriptionMetadata.fill(ani, title, link, notes);
 
         // 只下载最新集
         Boolean downloadNew = config.getDownloadNew();
@@ -182,7 +129,6 @@ public class AniUtil {
             standbyRssList.add(copyStandbyRss);
         }
 
-        log.debug("获取到动漫信息 {}", JSONUtil.formatJsonStr(GsonStatic.toJson(ani)));
         if (ani.getOva()) {
             return ani;
         }
@@ -226,34 +172,61 @@ public class AniUtil {
      * @return
      */
     public static String saveJpg(String coverUrl, Boolean isOverride) {
-        File configDir = ConfigUtil.getConfigDir();
-        FileUtil.mkdir(configDir + "/files/");
-
-        // 默认空图片
-        String cover = "cover.png";
-        if (!FileUtil.exist(configDir + "/files/" + cover)) {
-            byte[] bytes = ResourceUtil.readBytes("image/cover.png");
-            FileUtil.writeBytes(bytes, configDir + "/files/" + cover);
+        File dir = new File(ConfigUtil.getConfigDir(), "files");
+        String fallback = "cover.png";
+        synchronized (LocalFiles.class) {
+            File defaultImage = new File(dir, fallback);
+            if (!defaultImage.isFile()) FileUtil.writeBytes(ResourceUtil.readBytes("image/cover.png"), defaultImage);
         }
-        if (StrUtil.isBlank(coverUrl)) {
-            return cover;
-        }
-        String filename = SecureUtil.md5(coverUrl);
-        filename = filename.charAt(0) + "/" + filename + "." + FileUtil.extName(URLUtil.getPath(coverUrl));
-        FileUtil.mkdir(configDir + "/files/" + filename.charAt(0));
-        File file = new File(configDir + "/files/" + filename);
-        if (file.exists() && !isOverride) {
-            return filename;
-        }
-        FileUtil.del(file);
+        if (StrUtil.isBlank(coverUrl)) return fallback;
+        String hash = SecureUtil.md5(coverUrl);
+        String suffix;
         try {
-            HttpReq.get(coverUrl)
-                    .then(res -> FileUtil.writeFromStream(res.bodyStream(), file));
+            var uri = java.net.URI.create(coverUrl);
+            if (uri.getHost() == null || !("https".equalsIgnoreCase(uri.getScheme())
+                    || "http".equalsIgnoreCase(uri.getScheme()))) return fallback;
+            suffix = FileUtil.extName(uri.getPath());
+        } catch (IllegalArgumentException e) {
+            return fallback;
+        }
+        if (!suffix.matches("(?i)jpe?g|png|webp|gif")) suffix = "jpg";
+        String filename = hash.charAt(0) + "/" + hash + "." + suffix;
+        File file = new File(dir, filename);
+        if (file.isFile() && !isOverride) return filename;
+        // Only hold the snapshot lock during the atomic local update, never during a CDN timeout.
+        try {
+            byte[] bytes;
+            try (var res = HttpReq.get(coverUrl).timeout(5000).executeAsync()) {
+                HttpReq.assertStatus(res);
+                bytes = res.bodyStream().readNBytes(8 * 1024 * 1024 + 1);
+            }
+            if (bytes.length > 8 * 1024 * 1024 || !isImage(bytes))
+                throw new java.io.IOException("封面无效");
+            synchronized (LocalFiles.class) {
+                if (file.isFile() && !isOverride) return filename;
+                Files.createDirectories(file.toPath().getParent());
+                var temp = Files.createTempFile(file.toPath().getParent(), ".cover-", ".tmp");
+                try {
+                    Files.write(temp, bytes);
+                    Files.move(temp, file.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                            StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(temp);
+                }
+            }
             return filename;
         } catch (Exception e) {
-            log.error(e.getMessage(), e);
-            return cover;
+            log.warn("封面更新失败，保留已有图片 {}", e.getClass().getSimpleName());
+            return file.isFile() ? filename : fallback;
         }
+    }
+
+    private static boolean isImage(byte[] bytes) {
+        if (bytes.length < 12) return false;
+        String signature = new String(bytes, 0, 12, StandardCharsets.ISO_8859_1);
+        return signature.startsWith("\377\330\377") || signature.startsWith("\211PNG\r\n\032\n")
+                || signature.startsWith("GIF87a") || signature.startsWith("GIF89a")
+                || (signature.startsWith("RIFF") && signature.endsWith("WEBP"));
     }
 
     /**
@@ -319,127 +292,12 @@ public class AniUtil {
     }
 
 
-    /**
-     * 订阅完结迁移
-     *
-     * @param ani
-     */
-    public static void completed(Ani ani) {
-        ani = ObjectUtil.clone(ani);
-
-        String title = ani.getTitle();
-        Boolean completed = ani.getCompleted();
-        boolean ova = ani.getOva();
-        boolean enable = ani.getEnable();
-        int currentEpisodeNumber = ani.getCurrentEpisodeNumber();
-        int totalEpisodeNumber = ani.getTotalEpisodeNumber();
-
-        if (!completed) {
-            // 未开启
-            return;
-        }
-
-        if (totalEpisodeNumber < 1) {
-            // 总集数为空
-            return;
-        }
-
-        if (currentEpisodeNumber < totalEpisodeNumber) {
-            // 未完结
-            return;
-        }
-
-        if (enable) {
-            // 仍是启用的话 主RSS仍未完结
-            return;
-        }
-
-        if (ova) {
-            // 剧场版不进行迁移
-            return;
-        }
-
-        Config config = ObjectUtil.clone(ConfigUtil.CONFIG);
-
-        boolean autoDisabled = config.getAutoDisabled();
-        if (!autoDisabled) {
-            // 未开启自动禁用订阅
-            return;
-        }
-
-        completed = config.getCompleted();
-        if (!completed) {
-            // 未开启
-            return;
-        }
-
-        Assert.isTrue(AfdianUtil.verifyExpirationTime(), "未解锁捐赠, 无法使用订阅完结迁移");
-
-        String completedPathTemplate = config.getCompletedPathTemplate();
-
-        Boolean customCompleted = ani.getCustomCompleted();
-        if (customCompleted) {
-            // 自定义完结迁移
-            completedPathTemplate = ani.getCustomCompletedPathTemplate();
-        }
-
-        if (StrUtil.isBlank(completedPathTemplate)) {
-            // 路径为空
-            return;
-        }
-
-        // 旧文件路径
-        String oldPath = SpringUtil.getBean(DownloadService.class).getDownloadPath(ani, config);
-
-        config.setDownloadPathTemplate(completedPathTemplate);
-        // 因为临时修改下载位置模版以获取对应下载位置, 要关闭自定义下载位置
-        ani.setCustomDownloadPath(false);
-
-        // 新文件路径
-        String newPath = SpringUtil.getBean(DownloadService.class).getDownloadPath(ani, config);
-
-        if (!FileUtil.exist(oldPath)) {
-            // 旧文件不存在
-            return;
-        }
-
-        FileUtil.mkdir(newPath);
-
-        List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
-
-        for (TorrentsInfo torrentsInfo : torrentsInfos) {
-            String downloadDir = torrentsInfo.getDownloadDir();
-            if (!downloadDir.equals(oldPath)) {
-                // 旧位置不相同
-                continue;
-            }
-            // 修改保存位置
-            TorrentUtil.setSavePath(torrentsInfo, newPath);
-        }
-
-        if (!torrentsInfos.isEmpty()) {
-            ThreadUtil.sleep(3000);
-        }
-
-        File[] files = FileUtils.listFiles(oldPath);
-
-        log.info("订阅已完结 {}, 移动已完结文件共 {} 个", title, files.length);
-
-        for (File file : files) {
-            if (!file.exists()) {
-                continue;
-            }
-            // 移动文件
-            log.info("移动 {} ==> {}", file, newPath);
-            FileUtil.move(file, new File(newPath), true);
-            // 清理残留文件夹
-            SpringUtil.getBean(ClearService.class).clearParentFile(file);
-        }
+    public static Ani createAni() {
+        return createAni(ConfigUtil.CONFIG);
     }
 
-    public static Ani createAni() {
+    public static Ani createAni(Config config) {
         Ani newAni = new Ani();
-        Config config = ConfigUtil.CONFIG;
         return newAni
                 .setId(UUID.randomUUID().toString())
                 .setMikanTitle("")
@@ -467,6 +325,7 @@ public class AniUtil {
                 .setGlobalExclude(false)
                 .setCurrentEpisodeNumber(0)
                 .setTotalEpisodeNumber(0)
+                .setTotalEpisodeNumberLocked(false)
                 .setMatch(List.of())
                 .setExclude(List.of("720[Pp]", "\\d-\\d", "合集", "特别篇"))
                 .setBgmUrl("")
@@ -477,6 +336,8 @@ public class AniUtil {
                 .setOmit(true)
                 .setDownloadNew(false)
                 .setNotDownload(new ArrayList<>())
+                .setRuleRevision(0L)
+                .setTorrentBans(new ArrayList<>())
                 .setTmdb(
                         new Tmdb()
                                 .setId("")
@@ -487,14 +348,9 @@ public class AniUtil {
                 .setProcrastinating(true)
                 .setCustomRenameTemplate(config.getRenameTemplate())
                 .setCustomRenameTemplateEnable(false)
-                .setCustomPriorityKeywordsEnable(false)
-                .setCustomPriorityKeywords(new ArrayList<>())
                 .setMessage(true)
                 .setCustomUploadPathTarget("")
                 .setCustomUploadEnable(false)
-                .setCompleted(false)
-                .setCustomCompleted(false)
-                .setCustomCompletedPathTemplate("")
                 .setCustomTags(new ArrayList<>())
                 .setCustomTagsEnable(false);
     }

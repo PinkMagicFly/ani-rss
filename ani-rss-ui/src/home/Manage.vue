@@ -1,4 +1,5 @@
 <template>
+  <EpisodeProgress ref="progress"/>
   <ImportAni ref="importAniRef" @callback="getList"/>
   <Del ref="refDel" @callback="reLoadList"/>
   <el-dialog v-model="dialogVisible" center title="管理">
@@ -125,12 +126,10 @@
             </el-text>
           </template>
         </el-table-column>
-        <el-table-column label="进度" width="100">
-          <template #default="it">
-            <el-tag type="warning">
-              {{ searchList[it.$index]['currentEpisodeNumber'] }} /
-              {{ searchList[it.$index]['totalEpisodeNumber'] ? searchList[it.$index]['totalEpisodeNumber'] : '*' }}
-            </el-tag>
+        <el-table-column label="逐集进度" width="315">
+          <template #default="{row}">
+            <el-button link type="primary" @click="progress.show(row)">{{ row.progressLabel || '查看进度' }}</el-button>
+            <div><el-text size="small">{{ row.progressSummary }}</el-text></div>
           </template>
         </el-table-column>
         <el-table-column label="类型" width="100">
@@ -143,10 +142,10 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="URL" width="600">
+        <el-table-column label="来源" width="150">
           <template #default="it">
             <el-text :line-clamp="1" size="small" truncated>
-              {{ searchList[it.$index].url }}
+              主源 · 备源 {{ searchList[it.$index].standbyRssList?.length || 0 }}
             </el-text>
           </template>
         </el-table-column>
@@ -158,11 +157,14 @@
   </el-dialog>
 </template>
 <script setup>
+import EpisodeProgress from "./EpisodeProgress.vue"
+const progress = ref()
 import {ref} from "vue";
 import {ElMessage} from "element-plus";
 import Del from "./Del.vue";
 import ImportAni from "@/home/ImportAni.vue";
 import {CircleCheck, CircleClose, Refresh, Remove, Upload} from "@element-plus/icons-vue";
+import {subscriptionData} from "@/js/ani.js"
 import * as http from "@/js/http.js";
 
 let yearMonth = (list) => {
@@ -250,7 +252,7 @@ let exportData = () => {
     ElMessage.error('未选择订阅')
     return
   }
-  const textContent = JSON.stringify(selectList.value);
+  const textContent = JSON.stringify(selectList.value.map(subscriptionData));
   const blob = new Blob([textContent], {type: "text/plain"});
   const url = URL.createObjectURL(blob);
 
@@ -265,6 +267,8 @@ let exportData = () => {
 }
 
 let batchEnable = (value) => {
+  if (loading.value) return
+  if (!selectList.value.length) return ElMessage.warning('请先选择订阅')
   loading.value = true
   let ids = selectList.value.map(it => it['id']);
   http.batchEnable(value, ids)

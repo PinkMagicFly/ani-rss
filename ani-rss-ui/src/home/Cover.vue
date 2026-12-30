@@ -2,8 +2,8 @@
   <el-dialog v-model="dialogVisible" center title="封面">
     <div class="content">
       <div>
-        <el-image :alt="ani.title"
-                  :src="`api/file?filename=${ani['cover']}&s=${authorization}&t=${time}`"
+        <AuthImage :alt="ani.title"
+                  :src="`api/file?filename=${encodeURIComponent(ani.cover)}&t=${time}`"
                   fit="cover"
                   class="cover"
         />
@@ -21,7 +21,7 @@
               </div>
               <div style="margin-top: 8px;">
                 <el-upload
-                    :action="`api/upload?s=${authorization}`"
+                    action="api/upload" :headers="{Authorization: authorization}"
                     :before-upload="beforeAvatarUpload"
                     :on-success="res => {
                       ani['cover'] = res.data
@@ -56,6 +56,7 @@
   </el-dialog>
 </template>
 <script setup>
+import AuthImage from "./AuthImage.vue"
 import {ref} from "vue";
 import {ElMessage} from "element-plus";
 import {UploadFilled} from "@element-plus/icons-vue";

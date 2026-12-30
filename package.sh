@@ -1,15 +1,10 @@
-#!/bin/bash
-
-# 定义颜色代码
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-NC='\033[0m'
-
-mvn -B package -DskipTests --file pom.xml
-
-if [ $? -eq 1 ]; then
-  echo -e "${RED}jar编译失败${NC}"
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ -n $(git status --porcelain) ]]; then
+  echo "请在干净提交上构建" >&2
   exit 1
 fi
-
-echo -e "${GREEN}jar编译完成${NC}"
+mvn -B clean package
+cd ani-rss-application/target
+sha256sum ani-rss.jar > ani-rss.jar.sha256

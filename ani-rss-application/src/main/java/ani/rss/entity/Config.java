@@ -1,6 +1,5 @@
 package ani.rss.entity;
 
-import ani.rss.enums.BgmTokenTypeEnum;
 import ani.rss.enums.SortTypeEnum;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
@@ -16,6 +15,9 @@ import java.util.List;
 @Accessors(chain = true)
 @Schema(description = "设置")
 public class Config implements Serializable {
+    private Integer schemaVersion;
+    private String batchId;
+
     /**
      * Mikan Host
      */
@@ -111,18 +113,6 @@ public class Config implements Serializable {
      */
     @Schema(description = "自定义标签")
     private List<String> customTags;
-
-    /*
-     * 优先保留开关
-     */
-    @Schema(description = "优先保留开关")
-    private Boolean priorityKeywordsEnable;
-
-    /**
-     * 优先保留关键词列表
-     */
-    @Schema(description = "优先保留关键词列表")
-    private List<String> priorityKeywords;
 
     /**
      * 延迟下载
@@ -341,12 +331,6 @@ public class Config implements Serializable {
     private Boolean tmdbId;
 
     /**
-     * 剧集标题是否支持plex命名方式
-     */
-    @Schema(description = "Plex 命名方式")
-    private Boolean tmdbIdPlexMode;
-
-    /**
      * tmdb 语言
      */
     @Schema(description = "TMDB 语言")
@@ -381,44 +365,6 @@ public class Config implements Serializable {
      */
     @Schema(description = "检测遗漏集数")
     private Boolean omit;
-
-    /**
-     * bgmTokenType
-     * <p>
-     * INPUT or AUTO
-     */
-    @Schema(description = "BGM Token 类型")
-    private BgmTokenTypeEnum bgmTokenType;
-
-    /**
-     * bgmToken
-     */
-    @Schema(description = "BGM Token")
-    private String bgmToken;
-
-    /**
-     * bgmAppID
-     */
-    @Schema(description = "BGM App ID")
-    private String bgmAppID;
-
-    /**
-     * bgmAppID
-     */
-    @Schema(description = "BGM App Secret")
-    private String bgmAppSecret;
-
-    /**
-     * bgmRefreshToken
-     */
-    @Schema(description = "BGM Refresh Token")
-    private String bgmRefreshToken;
-
-    /**
-     * bgmRedirectUri
-     */
-    @Schema(description = "BGM Redirect URI")
-    private String bgmRedirectUri;
 
     /**
      * api key
@@ -487,12 +433,6 @@ public class Config implements Serializable {
     private String notificationTemplate;
 
     /**
-     * 自动更新
-     */
-    @Schema(description = "自动更新")
-    private Boolean autoUpdate;
-
-    /**
      * 版本
      */
     @Schema(description = "版本")
@@ -503,18 +443,6 @@ public class Config implements Serializable {
      */
     @Schema(description = "BGM 封面图片质量")
     private String bgmImage;
-
-    /**
-     * 自定义CSS
-     */
-    @Schema(description = "自定义 CSS")
-    private String customCss;
-
-    /**
-     * 自定义JS
-     */
-    @Schema(description = "自定义 JS")
-    private String customJs;
 
     /**
      * 自定义集数获取规则
@@ -535,12 +463,6 @@ public class Config implements Serializable {
     private Integer customEpisodeGroupIndex;
 
     /**
-     * OpenList driver
-     */
-    @Schema(description = "OpenList Driver")
-    private String provider;
-
-    /**
      * 添加行订阅是是否开启自动上传
      */
     @Schema(description = "新增订阅自动上传")
@@ -559,30 +481,6 @@ public class Config implements Serializable {
     private Long dlLimit;
 
     /**
-     * 捐赠过期时间
-     */
-    @Schema(description = "捐赠过期时间")
-    private Long expirationTime;
-
-    /**
-     * 爱发电订单号
-     */
-    @Schema(description = "爱发电订单号")
-    private String outTradeNo;
-
-    /**
-     * 捐赠或试用是否过期
-     */
-    @Schema(description = "捐赠或试用是否过期")
-    private Boolean verifyExpirationTime;
-
-    /**
-     * 试用
-     */
-    @Schema(description = "试用")
-    private Boolean tryOut;
-
-    /**
      * 摸鱼
      */
     @Schema(description = "摸鱼")
@@ -595,42 +493,6 @@ public class Config implements Serializable {
     private Integer procrastinatingDay;
 
     /**
-     * github 加速
-     */
-    @Schema(description = "GitHub 加速")
-    private String github;
-
-    /**
-     * 自定义github加速
-     */
-    @Schema(description = "自定义 GitHub 加速")
-    private Boolean customGithub;
-
-    /**
-     * 自定义github加速网址
-     */
-    @Schema(description = "自定义 GitHub 加速地址")
-    private String customGithubUrl;
-
-    /**
-     * github Token
-     */
-    @Schema(description = "GitHub Token")
-    private String githubToken;
-
-    /**
-     * 开启 OpenList 列表刷新
-     */
-    @Schema(description = "开启 OpenList 列表刷新")
-    private Boolean alistRefresh;
-
-    /**
-     * OpenList 刷新延迟
-     */
-    @Schema(description = "OpenList 刷新延迟")
-    private Long alistRefreshDelayed;
-
-    /**
      * 自动更新总集数信息
      */
     @Schema(description = "自动更新总集数信息")
@@ -641,18 +503,6 @@ public class Config implements Serializable {
      */
     @Schema(description = "强制更新总集数信息")
     private Boolean forceUpdateTotalEpisodeNumber;
-
-    /**
-     * OpenList 离线超时 分钟
-     */
-    @Schema(description = "OpenList 离线超时(分钟)")
-    private Integer alistDownloadTimeout;
-
-    /**
-     * OpenList 下载重试次数
-     */
-    @Schema(description = "OpenList 下载重试次数")
-    private Long alistDownloadRetryNumber;
 
     /**
      * 设置备份
@@ -673,22 +523,11 @@ public class Config implements Serializable {
     private Boolean showLastDownloadTime;
 
     /**
-     * 番剧完结迁移
-     */
-    @Schema(description = "番剧完结迁移")
-    private Boolean completed;
-
-    /**
-     * 番剧完结迁移位置
-     */
-    @Schema(description = "番剧完结迁移位置")
-    private String completedPathTemplate;
-
-    /**
      * 通知
      */
     @Schema(description = "通知配置列表")
-    private List<NotificationConfig> notificationConfigList;
+    private List<NotificationConfig> messageSettings;
+    private List<UploadConfig> uploadSettings;
 
     /**
      * 添加订阅时自动复制主rss至备用rss
@@ -707,12 +546,6 @@ public class Config implements Serializable {
      */
     @Schema(description = "代理列表")
     private String proxyList;
-
-    /**
-     * 刮削开关
-     */
-    @Schema(description = "刮削开关")
-    private Boolean scrape;
 
     /**
      * 重名的订阅将允许被替换

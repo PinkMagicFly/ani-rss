@@ -1,15 +1,12 @@
 package ani.rss.config;
 
-import ani.rss.download.BaseDownload;
-import ani.rss.entity.About;
+import ani.rss.download.qBittorrent;
 import ani.rss.entity.Config;
 import ani.rss.entity.web.ContentType;
 import ani.rss.entity.web.Header;
 import ani.rss.util.basic.HttpReq;
 import ani.rss.util.other.ConfigUtil;
-import ani.rss.util.other.UpdateUtil;
 import cn.hutool.core.lang.Assert;
-import cn.hutool.core.util.ClassUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.extra.spring.SpringUtil;
 import lombok.extern.slf4j.Slf4j;
@@ -25,15 +22,20 @@ import java.util.stream.Collectors;
 @Component
 public class CronConfig {
     @Scheduled(cron = "0 0 0 * * *")
+    public void scheduledBackup() {
+        if (RecoveryMode.current() == RecoveryMode.NORMAL) backupConfig();
+    }
+
     public void backupConfig() {
         ConfigUtil.backup();
     }
 
     @Scheduled(cron = "0 0 1 * * *")
     public void autoTrackersUpdate() {
+        if (RecoveryMode.current() != RecoveryMode.NORMAL) return;
         Config config = ConfigUtil.CONFIG;
         Boolean autoTrackersUpdate = config.getAutoTrackersUpdate();
-        if (!autoTrackersUpdate) {
+        if (!autoTrackersUpdate || !"qBittorrent".equals(config.getDownloadToolType())) {
             // 未开启自动更新  Trackers
             return;
         }
@@ -45,33 +47,8 @@ public class CronConfig {
         }
     }
 
-    @Scheduled(cron = "0 0 6 * * *")
-    public void autoUpdate() {
-        Config config = ConfigUtil.CONFIG;
-        Boolean autoUpdate = config.getAutoUpdate();
-        if (!autoUpdate) {
-            // 未开启 自动更新
-            return;
-        }
-        log.info("定时任务 自动更新");
-        try {
-            About about = UpdateUtil.about();
-            Boolean update = about.getUpdate();
-            autoUpdate = about.getAutoUpdate();
-            if (!autoUpdate) {
-                // 禁止非跨小版本的自动更新
-                return;
-            }
-            if (update) {
-                log.info("检测到可更新版本 v{}", about.getLatest());
-            }
-            UpdateUtil.update(about);
-        } catch (Exception e) {
-            log.error(e.getMessage(), e);
-        }
-    }
-
     public void updateTrackers(Config config) {
+        Assert.isTrue("qBittorrent".equals(config.getDownloadToolType()), "请先配置 qBittorrent");
         String trackersUpdateUrls = config.getTrackersUpdateUrls();
         Assert.notBlank(trackersUpdateUrls, "Trackers更新地址 为空");
 
@@ -113,11 +90,9 @@ public class CronConfig {
 
         Assert.isTrue(!trackers.isEmpty(), "获取到0个trackers, 不进行更新");
 
-        String download = config.getDownloadToolType();
-        Class<BaseDownload> loadClass = ClassUtil.loadClass("ani.rss.download." + download);
-        BaseDownload baseDownload = SpringUtil.getBean(loadClass);
+        qBittorrent baseDownload = SpringUtil.getBean(qBittorrent.class);
         Boolean login = baseDownload.login(config);
-        Assert.isTrue(login, "{} 登录失败", download);
+        Assert.isTrue(login, "qBittorrent 登录失败");
         baseDownload.updateTrackers(trackers);
     }
 

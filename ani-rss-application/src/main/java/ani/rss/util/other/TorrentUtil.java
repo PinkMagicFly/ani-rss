@@ -1,8 +1,13 @@
 package ani.rss.util.other;
 
-import ani.rss.commons.ExceptionUtils;
+import ani.rss.state.DeletionGate;
+
+import ani.rss.state.LocalFiles;
+import ani.rss.state.DownloadJournal;
+import ani.rss.state.TorrentIdentity;
 import ani.rss.commons.FileUtils;
 import ani.rss.commons.PinyinUtils;
+import ani.rss.download.qBittorrent;
 import ani.rss.download.BaseDownload;
 import ani.rss.entity.Ani;
 import ani.rss.entity.Config;
@@ -15,7 +20,6 @@ import ani.rss.util.basic.HttpReq;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.thread.ThreadUtil;
-import cn.hutool.core.util.ClassUtil;
 import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.extra.spring.SpringUtil;
@@ -23,6 +27,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.eclipse.bittorrent.TorrentFile;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.List;
 import java.util.Objects;
 
@@ -33,6 +41,19 @@ import java.util.Objects;
 public class TorrentUtil {
     public static BaseDownload DOWNLOAD;
 
+    public record Observed(String hash, String name, String directory, boolean complete) {}
+    private record Listing(String batch, BaseDownload downloader, List<Observed> rows) {}
+    private static volatile Listing listing;
+
+    public static void invalidate() { listing = null; }
+
+    // Reuse the last normal qB scan. Progress views never log in or start a scan.
+    public static List<Observed> observed() {
+        Listing snapshot = listing;
+        return snapshot != null && snapshot.downloader == DOWNLOAD
+                && Objects.equals(snapshot.batch, ConfigUtil.CONFIG.getBatchId()) ? snapshot.rows : List.of();
+    }
+
     /**
      * 获取任务列表
      *
@@ -40,7 +61,19 @@ public class TorrentUtil {
      */
     public static synchronized List<TorrentsInfo> getTorrentsInfos() {
         ThreadUtil.sleep(1000);
-        return DOWNLOAD.getTorrentsInfos();
+        BaseDownload downloader = DOWNLOAD;
+        if (downloader == null) return List.of();
+        long epoch = DeletionGate.generation();
+        var torrents = downloader.getTorrentsInfos().stream().filter(t -> !DeletionGate.blocked(t.getHash())).toList();
+        if (epoch != DeletionGate.generation()) return List.of();
+        listing = new Listing(ConfigUtil.CONFIG.getBatchId(), downloader, torrents.stream()
+                .map(t -> new Observed(t.getHash(), t.getName(), t.getDownloadDir(),
+                        t.getSize() != null && t.getSize() > 0 && Objects.equals(t.getSize(), t.getCompleted()))).toList());
+        if (epoch != DeletionGate.generation()) {
+            invalidate();
+            return List.of();
+        }
+        return torrents;
     }
 
     /**
@@ -50,11 +83,14 @@ public class TorrentUtil {
      * @return
      */
     public static File getTorrentDir(Ani ani) {
+        return FileUtil.mkdir(torrentDirectory(ConfigUtil.getConfigDir(), ani));
+    }
+
+    public static File torrentDirectory(File configDir, Ani ani) {
         String title = ani.getTitle();
         Boolean ova = ani.getOva();
         Integer season = ani.getSeason();
 
-        File configDir = ConfigUtil.getConfigDir();
 
         String pinyin = PinyinUtils.getPinyin(title);
         String s = pinyin.toUpperCase().substring(0, 1);
@@ -74,7 +110,6 @@ public class TorrentUtil {
                 torrents = new File(StrFormatter.format("{}/torrents/{}/{}", configDir, s, title));
             }
         }
-        FileUtil.mkdir(torrents);
         return torrents;
     }
 
@@ -86,14 +121,10 @@ public class TorrentUtil {
      * @return
      */
     public static File getTorrent(Ani ani, Item item) {
-        String infoHash = item.getInfoHash();
-        File torrents = getTorrentDir(ani);
-        String torrent = item.getTorrent();
-        if (ReUtil.contains(StringEnum.MAGNET_REG, torrent)
-                || ReUtil.contains(StringEnum.ED2K_REG, torrent)) {
-            return new File(torrents + "/" + infoHash + ".txt");
-        }
-        return new File(torrents + "/" + infoHash + ".torrent");
+        String hash = TorrentIdentity.hash(item.getInfoHash());
+        if (hash == null) throw new IllegalArgumentException("种子身份待核对");
+        boolean magnet = item.getTorrent().toLowerCase(Locale.ROOT).startsWith("magnet:?");
+        return new File(getTorrentDir(ani), hash + (magnet ? ".txt" : ".torrent"));
     }
 
     public static String getSeasonEpisodeToken(Item item) {
@@ -120,21 +151,20 @@ public class TorrentUtil {
         return new File(getTorrentDir(ani), token.toUpperCase() + ".episode");
     }
 
-    public static boolean exists(Ani ani, Item item) {
-        File torrent = getTorrent(ani, item);
-        if (torrent.exists()) {
-            return true;
-        }
+    public static boolean hasEpisodeMarker(Ani ani, Item item) {
         File marker = getEpisodeMarker(ani, item);
         return Objects.nonNull(marker) && marker.exists();
     }
 
     public static void touchEpisodeMarker(Ani ani, Item item) {
-        File marker = getEpisodeMarker(ani, item);
-        if (Objects.isNull(marker)) {
-            return;
+        synchronized (LocalFiles.class) {
+            if (DeletionGate.blocked(ani.getId())) return;
+            File marker = getEpisodeMarker(ani, item);
+            if (Objects.isNull(marker)) {
+                return;
+            }
+            if (!marker.exists()) FileUtil.touch(marker);
         }
-        FileUtil.writeUtf8String("", marker);
     }
 
     /**
@@ -143,55 +173,74 @@ public class TorrentUtil {
      * @param item
      */
     public static File saveTorrent(Ani ani, Item item) {
-        String torrent = item.getTorrent();
-        String reName = item.getReName();
-
-        log.info("下载种子 {}", reName);
-        File saveTorrentFile = getTorrent(ani, item);
-        if (saveTorrentFile.exists()) {
-            touchEpisodeMarker(ani, item);
-            return saveTorrentFile;
-        }
-
+        File temporary = null;
         try {
-            if (ReUtil.contains(StringEnum.MAGNET_REG, torrent)) {
-                FileUtil.writeUtf8String(torrent, saveTorrentFile);
-                touchEpisodeMarker(ani, item);
-                log.info("种子下载完成 {}", reName);
-                return saveTorrentFile;
+            if (!DownloadJournal.permits(ani, item, true)) return null;
+            String link = item.getTorrent().trim();
+            String hash = TorrentIdentity.hash(item.getInfoHash());
+            File cached = hash == null ? null : getTorrent(ani, item);
+            if (cached != null && cached.isFile()) {
+                if (!hash.equals(payloadHash(cached))) return null;
+                return DownloadJournal.resolved(ani, item) ? cached : null;
             }
-
-            if (ReUtil.contains(StringEnum.ED2K_REG, torrent)) {
-                FileUtil.writeUtf8String(torrent, saveTorrentFile);
-                touchEpisodeMarker(ani, item);
-                log.info("种子下载完成 {}", reName);
-                return saveTorrentFile;
+            boolean magnet = link.toLowerCase(Locale.ROOT).startsWith("magnet:?");
+            if (magnet) {
+                hash = magnetHash(link);
+            } else {
+                if (!link.matches("(?i)https?://.+")) return null;
+                temporary = File.createTempFile("ani-rss-", ".torrent");
+                File target = temporary;
+                HttpReq.get(link).then(response -> {
+                    HttpReq.assertStatus(response);
+                    FileUtil.writeFromStream(response.bodyStream(), target, true);
+                });
+                hash = payloadHash(temporary);
             }
-
-            return HttpReq.get(torrent)
-                    .thenFunction(res -> {
-                        int status = res.getStatus();
-                        if (status == 404) {
-                            // 如果为 404 则写入空文件 已在 getMagnet 处理过
-                            FileUtil.writeUtf8String("", saveTorrentFile);
-                            touchEpisodeMarker(ani, item);
-                            log.info("种子下载完成 {}", reName);
-                            return saveTorrentFile;
-                        }
-                        HttpReq.assertStatus(res);
-                        FileUtil.writeFromStream(res.bodyStream(), saveTorrentFile, true);
-                        touchEpisodeMarker(ani, item);
-                        log.info("种子下载完成 {}", reName);
-                        return saveTorrentFile;
-                    });
+            String declared = TorrentIdentity.hash(item.getInfoHash());
+            if (hash == null || declared != null && !declared.equals(hash)) return null;
+            item.setInfoHash(hash);
+            synchronized (AniUtil.class) {
+                if (!DownloadJournal.resolved(ani, item)) return null;
+                synchronized (LocalFiles.class) {
+                    File file = getTorrent(ani, item);
+                    if (!file.exists()) {
+                        if (magnet) Files.writeString(file.toPath(), link);
+                        else Files.copy(temporary.toPath(), file.toPath());
+                    }
+                    return file;
+                }
+            }
         } catch (Exception e) {
-            String message = ExceptionUtils.getMessage(e);
-            log.error("下载种子时出现问题 {}", message);
-            log.error(message, e);
-            // 种子未下载异常，删除
-            FileUtil.del(saveTorrentFile);
+            log.warn("种子获取失败或身份待核对 {}", e.getClass().getSimpleName());
+            return null;
+        } finally {
+            if (temporary != null) FileUtil.del(temporary);
         }
-        return saveTorrentFile;
+    }
+
+    /** RSS repair cannot authorize a second video hidden in the same payload. */
+    public static boolean singleVideo(File file) {
+        if (file.getName().endsWith(".txt")) return true;
+        try {
+            int videos = 0;
+            for (String name : new TorrentFile(file).getFilenames()) {
+                if (FileUtils.isVideoFormat(name) && ++videos > 1) return false;
+            }
+            return true;
+        } catch (Exception invalid) {
+            return false;
+        }
+    }
+
+    public static String magnetHash(String link) {
+        if (!link.matches("(?i)magnet:[?]\\S+")) return null;
+        return TorrentIdentity.hash(link);
+    }
+
+    public static String payloadHash(File file) throws IOException {
+        if (file.getName().endsWith(".txt")) return magnetHash(Files.readString(file.toPath(), StandardCharsets.UTF_8).trim());
+        if (file.length() == 0) return null;
+        return TorrentIdentity.hash(new TorrentFile(file).getHexHash());
     }
 
     /**
@@ -202,6 +251,7 @@ public class TorrentUtil {
     public static synchronized Boolean login() {
         ThreadUtil.sleep(1000);
         Config config = ConfigUtil.CONFIG;
+        if (DOWNLOAD == null || !"qBittorrent".equals(config.getDownloadToolType())) return false;
         String downloadPath = config.getDownloadPathTemplate();
         if (StrUtil.isBlank(downloadPath)) {
             log.warn("下载位置未设置");
@@ -310,7 +360,9 @@ public class TorrentUtil {
         }
 
         List<String> tags = torrentsInfo.getTags();
-        if (tags.contains(TorrentsTags.RENAME.getValue())) {
+        if (tags.contains(TorrentsTags.RENAME.getValue()) || tags.contains(TorrentsTags.DOWNLOAD_COMPLETE.getValue())
+                || torrentsInfo.getState() == TorrentsInfo.State.pausedUP
+                || torrentsInfo.getState() == TorrentsInfo.State.stoppedUP) {
             return;
         }
 
@@ -399,13 +451,13 @@ public class TorrentUtil {
         Config config = ConfigUtil.CONFIG;
         String download = config.getDownloadToolType();
 
-        if (download.equals("Alist")) {
-            download = "OpenList";
-            config.setDownloadToolType(download);
-            ConfigUtil.sync();
+        if (!"qBittorrent".equals(download)) {
+            DOWNLOAD = null;
+            log.warn("请先配置 qBittorrent，已暂停自动投递");
+            return;
         }
 
-        DOWNLOAD = SpringUtil.getBean(ClassUtil.loadClass("ani.rss.download." + download));
+        DOWNLOAD = SpringUtil.getBean(qBittorrent.class);
         log.info("下载工具 {}", download);
     }
 

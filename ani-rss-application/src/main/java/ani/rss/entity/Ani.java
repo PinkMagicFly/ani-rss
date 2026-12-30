@@ -11,6 +11,7 @@ import wushuo.tmdb.api.entity.Tmdb;
 import java.io.Serializable;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 订阅
@@ -19,6 +20,16 @@ import java.util.List;
 @Accessors(chain = true)
 @Schema(description = "订阅")
 public class Ani implements Serializable {
+    private transient volatile long completionCheck;
+    private EpisodeTracking tracking;
+    private String formBatch;
+    private String sourceId;
+    private Long ruleRevision;
+    private List<TorrentBan> torrentBans;
+    private List<Double> episodeBans;
+    // Legacy notDownload uses filename numbers. Freeze its possible logical mappings before edits.
+    private List<Integer> legacyOffsets;
+
     public static final String OFFSET_SCOPE_RENAME = "RENAME";
     public static final String OFFSET_SCOPE_EPISODE = "EPISODE";
     public static final String OFFSET_SCOPE_BOTH = "BOTH";
@@ -184,6 +195,8 @@ public class Ani implements Serializable {
      */
     @Schema(description = "总集数")
     private Integer totalEpisodeNumber;
+    @Schema(description = "锁定手动设置的总集数")
+    private Boolean totalEpisodeNumberLocked;
 
     @Schema(description = "TheMovieDB 名称")
     private String themoviedbName;
@@ -193,6 +206,9 @@ public class Ani implements Serializable {
 
     @Schema(description = "BGM 地址")
     private String bgmUrl;
+
+    @Schema(description = "用户指定的 TMDB 条目链接")
+    private String tmdbUrl;
 
     /**
      * 自定义下载位置
@@ -279,18 +295,6 @@ public class Ani implements Serializable {
     private String customRenameTemplate;
 
     /**
-     * 自定义优先保留开关
-     */
-    @Schema(description = "自定义优先保留开关")
-    private Boolean customPriorityKeywordsEnable;
-
-    /**
-     * 自定义优先保留关键词列表
-     */
-    @Schema(description = "自定义优先保留关键词列表")
-    private List<String> customPriorityKeywords;
-
-    /**
      * 上次下载完成时间
      */
     @Schema(description = "上次下载完成时间")
@@ -298,6 +302,8 @@ public class Ani implements Serializable {
 
     @Schema(description = "上次RSS检查时间")
     private Long lastRssCheckTime;
+
+    private volatile Map<String, RssCheck> rssChecks = Map.of();
 
     /**
      * 自定义RSS周计划开关
@@ -367,24 +373,6 @@ public class Ani implements Serializable {
      */
     @Schema(description = "消息通知")
     private Boolean message;
-
-    /**
-     * 完结迁移
-     */
-    @Schema(description = "完结迁移")
-    private Boolean completed;
-
-    /**
-     * 自定义完结迁移
-     */
-    @Schema(description = "自定义完结迁移开关")
-    private Boolean customCompleted;
-
-    /**
-     * 自定义完结迁移
-     */
-    @Schema(description = "自定义完结迁移路径模版")
-    private String customCompletedPathTemplate;
 
     /**
      * 自定义标签开关
