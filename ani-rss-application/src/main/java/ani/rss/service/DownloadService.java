@@ -592,8 +592,10 @@ public class DownloadService {
         downloadPathTemplate = downloadPathTemplate.replace("${seasonFormat}", seasonFormat);
         downloadPathTemplate = replaceWeek(downloadPathTemplate, ani);
 
-        String bgmId = preview ? RenameUtil.previewSubjectId(ani) : BgmUtil.getSubjectId(ani);
-        downloadPathTemplate = downloadPathTemplate.replace("${bgmId}", bgmId);
+        if (downloadPathTemplate.contains("${bgmId}")) {
+            String bgmId = preview ? RenameUtil.previewSubjectId(ani) : BgmUtil.getSubjectId(ani);
+            downloadPathTemplate = downloadPathTemplate.replace("${bgmId}", bgmId);
+        }
 
         List<Func1<Ani, Object>> list = List.of(
                 Ani::getTitle,

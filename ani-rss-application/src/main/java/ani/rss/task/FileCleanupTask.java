@@ -3,7 +3,6 @@ package ani.rss.task;
 import ani.rss.commons.FileUtils;
 import ani.rss.download.QbSnapshot;
 import ani.rss.entity.Ani;
-import ani.rss.enums.NotificationTypeEnum;
 import ani.rss.service.DownloadCompletion;
 import ani.rss.service.DownloadService;
 import ani.rss.state.*;
@@ -109,7 +108,7 @@ public class FileCleanupTask implements BaseTask {
 
     private boolean allowed(FileRow row, Path source, long now) {
         Ani ani = downloads.findAniRefById(row.subscription()).orElse(null);
-        var channel = DownloadCompletion.enabled(NotificationTypeEnum.OPEN_LIST_UPLOAD);
+        var channel = DownloadCompletion.uploadConfig();
         if (ani == null || channel == null || !Boolean.TRUE.equals(ani.getUpload())
                 || !Boolean.TRUE.equals(ani.getAutoDeleteLocalFilesEnable()) || ani.getSeason() != row.season()
                 || !Objects.equals(ani.getOva(), "OVA".equals(row.type()))

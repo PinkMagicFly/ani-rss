@@ -43,7 +43,6 @@ class LocalModeTests {
                 var cron = new CronConfig();
                 cron.scheduledBackup();
                 cron.autoTrackersUpdate();
-                cron.autoUpdate();
             }
             qb.verify(TorrentUtil::login, never());
             config.verify(ConfigUtil::backup, never());

@@ -51,8 +51,7 @@ export default defineConfig({
     build: {
         rollupOptions: {
             input: {
-                main: path.resolve(__dirname, 'index.html'),
-                bgmOauthCallback: path.resolve(__dirname, 'bgm-oauth-callback.html')
+                main: path.resolve(__dirname, 'index.html')
             },
             output: {
                 codeSplitting: {

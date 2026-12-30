@@ -4,17 +4,12 @@ import ani.rss.commons.CacheUtils;
 import ani.rss.commons.GsonStatic;
 import ani.rss.entity.Ani;
 import ani.rss.entity.BgmInfo;
-import ani.rss.entity.BgmMe;
 import ani.rss.entity.Config;
-import ani.rss.entity.web.ContentType;
-import ani.rss.entity.web.Header;
-import ani.rss.enums.BgmTokenTypeEnum;
 import ani.rss.service.DownloadService;
 import ani.rss.util.basic.HttpReq;
 import cn.hutool.core.convert.Convert;
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.lang.Assert;
-import cn.hutool.core.lang.Opt;
 import cn.hutool.core.net.url.UrlBuilder;
 import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.thread.ThreadUtil;
@@ -30,7 +25,6 @@ import lombok.extern.slf4j.Slf4j;
 import wushuo.tmdb.api.entity.Tmdb;
 
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -111,7 +105,7 @@ public class BgmUtil {
 
         HttpRequest httpRequest = HttpReq.get(url);
 
-        return setToken(httpRequest)
+        return throttled(httpRequest)
                 .thenFunction(res -> {
                     if (!res.isOk()) {
                         return new ArrayList<>();
@@ -139,54 +133,6 @@ public class BgmUtil {
     }
 
     /**
-     * 查找番剧id
-     *
-     * @param bgmName 名称
-     * @param s       季度
-     * @return 番剧id
-     */
-    public static synchronized String getSubjectId(String bgmName, Integer s) {
-        if (StrUtil.isBlank(bgmName)) {
-            return "";
-        }
-
-        String key = "BGM_getSubjectId:" + bgmName;
-
-        if (CacheUtils.containsKey(key)) {
-            return CacheUtils.get(key);
-        }
-        List<BgmInfo> list = search(bgmName);
-
-        // 仅保留季数一致
-        list = list.stream()
-                .filter(bgmInfo -> bgmInfo.getSeason() == s.intValue())
-                .toList();
-
-        if (list.isEmpty()) {
-            return "";
-        }
-
-        String id = "";
-        // 优先使用名称与季完全匹配的
-        for (BgmInfo bgmInfo : list) {
-            String name = bgmInfo.getName();
-            String nameCn = bgmInfo.getNameCn();
-
-            if (List.of(name, nameCn).contains(bgmName)) {
-                id = bgmInfo.getId();
-                break;
-            }
-        }
-        // 次之使用第一个
-        if (StrUtil.isBlank(id)) {
-            id = list.get(0).getId();
-        }
-        ThreadUtil.sleep(1000);
-        CacheUtils.put(key, id, TimeUnit.MINUTES.toMillis(10));
-        return id;
-    }
-
-    /**
      * 获取番剧id
      *
      * @param ani
@@ -198,7 +144,7 @@ public class BgmUtil {
             String bangumiId = AniUtil.getBangumiId(ani);
             Assert.notBlank(bangumiId, "无法取得 bangumiId, {}", ani.getTitle());
             MikanUtil.getMikanInfo(ani, "");
-            bgmUrl = ani.getUrl();
+            bgmUrl = ani.getBgmUrl();
         }
         Assert.notBlank(bgmUrl, "bgmUrl 不能为空");
         String regStr = "^http(s)?://.+\\/(\\d+)(\\/)?$";
@@ -206,207 +152,32 @@ public class BgmUtil {
         return ReUtil.get(regStr, bgmUrl, 2);
     }
 
-    /**
-     * 获取视频列表
-     *
-     * @param subjectId 番剧id
-     * @param type      0正常 1番外
-     * @return
-     */
-    public static List<JsonObject> getEpisodes(String subjectId, Integer type) {
-        ThreadUtil.sleep(500);
-        Objects.requireNonNull(subjectId);
-        HttpRequest httpRequest = HttpReq.get(host + "/v0/episodes");
-        setToken(httpRequest);
+    private static final int PAGE_SIZE = 200;
 
-        return httpRequest
+    private static JsonObject episodePage(String subjectId, int type, int offset, int limit) {
+        return throttled(HttpReq.get(host + "/v0/episodes"))
                 .form("subject_id", subjectId)
-                .form("type", 0)
-                .form("limit", 1000)
-                .form("offset", 0)
-                .thenFunction(res -> {
-                    if (!res.isOk()) {
-                        return List.of();
-                    }
-
-                    String body = res.body();
-                    if (!JSONUtil.isTypeJSON(body)) {
-                        return List.of();
-                    }
-
-                    return GsonStatic.fromJson(body, JsonObject.class)
-                            .get("data")
-                            .getAsJsonArray()
-                            .asList()
-                            .stream()
-                            .map(JsonElement::getAsJsonObject)
-                            .filter(itemObject -> {
-                                if (Objects.nonNull(type)) {
-                                    return type == itemObject.get("type").getAsInt();
-                                }
-                                return true;
-                            })
-                            .toList();
-                });
-    }
-
-    public static BgmMe me() {
-        Config config = ConfigUtil.CONFIG;
-        String bgmToken = config.getBgmToken();
-        Assert.notBlank(bgmToken, "BgmToken 未填写");
-
-        String key = "BGM_me:" + bgmToken;
-
-        String me = CacheUtils.get(key);
-        if (StrUtil.isNotBlank(me)) {
-            return GsonStatic.fromJson(me, BgmMe.class);
-        }
-
-        BgmMe bgmMe = setToken(HttpReq.get(host + "/v0/me"))
+                .form("type", type)
+                .form("limit", limit)
+                .form("offset", offset)
                 .thenFunction(res -> {
                     HttpReq.assertStatus(res);
-                    return GsonStatic.fromJson(res.body(), BgmMe.class);
+                    return GsonStatic.GSON.fromJson(res.body(), JsonObject.class);
                 });
-
-        CacheUtils.put(key, GsonStatic.toJson(bgmMe), TimeUnit.MINUTES.toMillis(10));
-        return bgmMe;
     }
 
-    /**
-     * 获取用户名
-     *
-     * @return
-     */
-    public static String username() {
-        BgmMe me = me();
-        return Opt.of(me)
-                .map(BgmMe::getUsername)
-                .filter(Objects::nonNull)
-                .filter(StrUtil::isNotBlank)
-                .orElse(String.valueOf(me.getId()));
-    }
-
-    /**
-     * 对番剧进行评分
-     */
-    public static Integer rate(String subjectId, Integer rate) {
-        if (Objects.isNull(rate)) {
-            // 获取评分
-            String username = username();
-            return setToken(HttpReq.get(host + "/v0/users/" + username + "/collections/" + subjectId))
-                    .thenFunction(res -> {
-                        if (res.getStatus() == 404) {
-                            return 0;
-                        }
-                        HttpReq.assertStatus(res);
-                        JsonObject jsonObject = GsonStatic.fromJson(res.body(), JsonObject.class);
-                        return jsonObject.get("rate").getAsInt();
-                    });
-        }
-
-        setToken(HttpReq.post(host + "/v0/users/-/collections/" + subjectId))
-                .contentType(ContentType.JSON)
-                .body(GsonStatic.toJson(Map.of(
-                        "type", 3,
-                        "rate", rate
-                )))
-                .then(HttpReq::assertStatus);
-        return rate;
-    }
-
-    /**
-     * 收藏番剧
-     *
-     * @param subjectId 番剧id
-     */
-    public static void collections(String subjectId) {
-        Assert.notBlank(subjectId, "subjectId 不能为空");
-
-        String key = "BGM_collections:" + subjectId;
-        if (CacheUtils.containsKey(key)) {
-            return;
-        }
-        CacheUtils.put(key, subjectId, TimeUnit.MINUTES.toMillis(5));
-
-        String username = username();
-
-        // 如果已经订阅，则不再订阅
-        Boolean ok = setToken(HttpReq.get(host + "/v0/users/" + username + "/collections/" + subjectId))
-                .thenFunction(HttpResponse::isOk);
-
-        if (ok) {
-            // 已经收藏
-            log.info("已收藏番剧: {}", subjectId);
-            return;
-        }
-
-        setToken(HttpReq.post(host + "/v0/users/-/collections/" + subjectId))
-                .contentType(ContentType.JSON)
-                .body(GsonStatic.toJson(Map.of("type", 3)))
-                .thenFunction(HttpResponse::isOk);
-    }
-
-    /**
-     * 获取 EpisodeId
-     *
-     * @param subjectId 番剧id
-     * @param e         集数
-     * @return 集id
-     */
-    public static String getEpisodeId(String subjectId, Double e) {
-        String epId = "";
-        String sortId = "";
-
-        String key = "BGM_getEpisodeId:" + subjectId;
-
-        List<JsonObject> episodes = CacheUtils.get(key);
-        if (Objects.isNull(episodes)) {
-            episodes = getEpisodes(subjectId, 0);
-            CacheUtils.put(key, episodes, TimeUnit.MINUTES.toMillis(10));
-        }
-        for (JsonObject itemObject : episodes) {
-            double ep = itemObject.get("ep").getAsDouble();
-            double sort = itemObject.get("sort").getAsDouble();
-            if (ep == e) {
-                epId = itemObject.get("id").getAsString();
-                break;
-            }
-            if (sort == e) {
-                sortId = itemObject.get("id").getAsString();
-                break;
-            }
-        }
-
-        return StrUtil.blankToDefault(epId, sortId);
-    }
-
-    /**
-     * 标记
-     *
-     * @param episodeId 集id
-     * @param type      0 未看过, 1 想看, 2 看过
-     */
-    public static void collectionsEpisodes(String episodeId, Integer type) {
-        ThreadUtil.sleep(500);
-        Objects.requireNonNull(episodeId);
-
-        // bgm点格子前先判断状态，防止刷屏 #142
-        JsonObject jsonObject = setToken(HttpReq.get(host + "/v0/users/-/collections/-/episodes/" + episodeId))
-                .contentType(ContentType.JSON)
-                .thenFunction(res -> GsonStatic.fromJson(res.body(), JsonObject.class));
-
-        int typeNow = jsonObject.get("type").getAsInt();
-        if (type == typeNow) {
-            return;
-        }
-
-        // 间隔 500 毫秒, 防止流控
-        ThreadUtil.sleep(500);
-
-        setToken(HttpReq.put(host + "/v0/users/-/collections/-/episodes/" + episodeId))
-                .contentType(ContentType.JSON)
-                .body(GsonStatic.toJson(Map.of("type", type)))
-                .thenFunction(HttpResponse::isOk);
+    /** Only publish complete pages. A failed second request must not truncate the title cache. */
+    public static List<JsonObject> getEpisodes(String subjectId, int type) {
+        List<JsonObject> episodes = new ArrayList<>();
+        int total;
+        do {
+            JsonObject page = episodePage(subjectId, type, episodes.size(), PAGE_SIZE);
+            total = page.get("total").getAsInt();
+            JsonArray data = page.getAsJsonArray("data");
+            if (data.isEmpty() && episodes.size() < total) throw new IllegalStateException("Bangumi 剧集分页不完整");
+            for (JsonElement entry : data) episodes.add(entry.getAsJsonObject());
+        } while (episodes.size() < total);
+        return episodes;
     }
 
     /**
@@ -471,47 +242,32 @@ public class BgmUtil {
                     .setSeason(season);
         };
 
-        if (!isCache) {
-            // 不使用缓存
-            HttpRequest httpRequest = HttpReq.get(host + "/v0/subjects/" + subjectId);
-            return setToken(httpRequest).thenFunction(fun);
+        Assert.isTrue(subjectId != null && subjectId.matches("[0-9]+"), "Bangumi 条目 ID 无效");
+        String key = "bgm.subject." + subjectId;
+        BgmInfo previous = CacheUtils.get(key);
+        if (isCache && previous != null) return previous;
+        try {
+            BgmInfo info = throttled(HttpReq.get(host + "/v0/subjects/" + subjectId)).thenFunction(fun);
+            Assert.isTrue(subjectId.equals(info.getId()), "Bangumi 条目不匹配");
+            if (previous != null) {
+                if (score(info) == null) info.setRating(previous.getRating());
+                if (info.getEps() == null || info.getEps() <= 0) info.setEps(previous.getEps());
+                if (info.getImages() == null) info.setImages(previous.getImages());
+            }
+            CacheUtils.put(key, info, TimeUnit.MINUTES.toMillis(10));
+            return info;
+        } catch (RuntimeException failure) {
+            throw new IllegalArgumentException("Bangumi 资料暂不可用，请手动核对");
         }
+    }
 
-        AtomicReference<BgmInfo> bgmInfoAR = new AtomicReference<>();
-        AtomicReference<BgmInfo> bgmInfoCacheAR = new AtomicReference<>();
+    static Double cachedScore(String subjectId) {
+        return subjectId == null ? null : score(CacheUtils.get("bgm.subject." + subjectId));
+    }
 
-        // 并行获取bgm信息
-        CompletableFuture.allOf(
-                CompletableFuture.runAsync(() -> {
-                    // 不使用缓存
-                    HttpRequest httpRequest = HttpReq.get(host + "/v0/subjects/" + subjectId);
-                    try {
-                        BgmInfo bgmInfo = setToken(httpRequest)
-                                .thenFunction(fun);
-                        bgmInfoAR.set(bgmInfo);
-                    } catch (Exception e) {
-                        log.error(e.getMessage(), e);
-                    }
-                }),
-                CompletableFuture.runAsync(() -> {
-                    HttpRequest httpRequest = HttpReq
-                            .get("https://cache.wushuo.top/bgm/subjects/" + subjectId);
-                    try {
-                        BgmInfo bgmInfo = httpRequest
-                                .thenFunction(fun);
-                        bgmInfoCacheAR.set(bgmInfo);
-                    } catch (Exception ignored) {
-                    }
-                })
-        ).join();
-
-        BgmInfo bgmInfo = bgmInfoAR.get();
-
-        bgmInfo = ObjectUtil.defaultIfNull(bgmInfo, bgmInfoCacheAR.get());
-
-        Assert.notNull(bgmInfo, "获取 bgmInfo 失败!");
-
-        return bgmInfo;
+    public static Double score(BgmInfo info) {
+        return Optional.ofNullable(info).map(BgmInfo::getRating).map(BgmInfo.Rating::getScore)
+                .filter(value -> value > 0 && value <= 10).orElse(null);
     }
 
     public static Integer getSeasonByBgmInfo(BgmInfo bgmInfo) {
@@ -581,113 +337,9 @@ public class BgmUtil {
         return season;
     }
 
-    /**
-     * 设置token
-     *
-     * @param httpRequest
-     * @return
-     */
-    public static synchronized HttpRequest setToken(HttpRequest httpRequest) {
-        Config config = ConfigUtil.CONFIG;
-
-        String bgmToken = config.getBgmToken();
-
-        if (StrUtil.isNotBlank(bgmToken)) {
-            httpRequest.header(Header.AUTHORIZATION, "Bearer " + bgmToken);
-        }
-
+    private static synchronized HttpRequest throttled(HttpRequest request) {
         ThreadUtil.sleep(RandomUtil.randomInt(500, 1000));
-        return httpRequest;
-    }
-
-    /**
-     * 获取剩余过期时间 单位: 天
-     *
-     * @return
-     */
-    public static Integer getExpiresDays() {
-        Config config = ConfigUtil.CONFIG;
-        String bgmToken = config.getBgmToken();
-        if (StrUtil.isBlank(bgmToken)) {
-            return 0;
-        }
-        long expires = HttpReq.post("https://bgm.tv/oauth/token_status")
-                .form("access_token", bgmToken)
-                .thenFunction(res -> {
-                    HttpReq.assertStatus(res);
-                    JsonObject jsonObject = GsonStatic.fromJson(res.body(), JsonObject.class);
-                    return jsonObject.get("expires").getAsLong() * 1000L;
-                });
-
-        long currentTimeMillis = System.currentTimeMillis();
-
-        int days = 0;
-
-        if (expires > currentTimeMillis) {
-            days = Math.toIntExact(TimeUnit.MILLISECONDS.toDays(expires - currentTimeMillis));
-        }
-        return days;
-    }
-
-    /**
-     * 刷新token
-     */
-    public static synchronized void refreshToken() {
-        Config config = ConfigUtil.CONFIG;
-
-        BgmTokenTypeEnum bgmTokenType = config.getBgmTokenType();
-        if (bgmTokenType != BgmTokenTypeEnum.AUTO) {
-            return;
-        }
-
-        String bgmToken = config.getBgmToken();
-        if (StrUtil.isBlank(bgmToken)) {
-            return;
-        }
-
-        long days = getExpiresDays();
-
-        if (days >= 3) {
-            return;
-        }
-
-        String bgmAppID = config.getBgmAppID();
-        String bgmAppSecret = config.getBgmAppSecret();
-        String bgmRefreshToken = config.getBgmRefreshToken();
-        String bgmRedirectUri = config.getBgmRedirectUri();
-
-        if (StrUtil.isBlank(bgmAppID)) {
-            return;
-        }
-        if (StrUtil.isBlank(bgmAppSecret)) {
-            return;
-        }
-        if (StrUtil.isBlank(bgmRefreshToken)) {
-            return;
-        }
-        if (StrUtil.isBlank(bgmRedirectUri)) {
-            return;
-        }
-
-        HttpReq.post("https://bgm.tv/oauth/access_token")
-                .body(GsonStatic.toJson(Map.of(
-                        "grant_type", "refresh_token",
-                        "client_id", bgmAppID,
-                        "client_secret", bgmAppSecret,
-                        "refresh_token", bgmRefreshToken,
-                        "redirect_uri", bgmRedirectUri
-                )))
-                .then(res -> {
-                    HttpReq.assertStatus(res);
-                    JsonObject jsonObject = GsonStatic.fromJson(res.body(), JsonObject.class);
-                    String accessToken = jsonObject.get("access_token").getAsString();
-                    String refreshToken = jsonObject.get("refresh_token").getAsString();
-                    config.setBgmToken(accessToken)
-                            .setBgmRefreshToken(refreshToken);
-                });
-
-        ConfigUtil.sync();
-        log.info("BgmToken 已自动刷新");
+        return request;
     }
 
     /**
@@ -699,7 +351,7 @@ public class BgmUtil {
     public static synchronized Map<Integer, Function<Boolean, String>> getEpisodeTitleMap(Ani ani) {
         Map<Integer, Function<Boolean, String>> episodeTitleMap = new HashMap<>();
 
-        if (Objects.isNull(ani)) {
+        if (ani == null || StrUtil.isBlank(ani.getBgmUrl())) {
             return episodeTitleMap;
         }
 
@@ -742,10 +394,11 @@ public class BgmUtil {
 
                 episodeTitleMap.put(ep, jp -> jp ? jpTitleRef.get() : titleRef.get());
             }
-        } catch (Exception e) {
-            log.error(e.getMessage(), e);
+        } catch (RuntimeException e) {
+            log.warn("Bangumi 剧集标题暂不可用，请手动核对");
+            return Map.of();
         }
-        CacheUtils.put(key, episodeTitleMap, TimeUnit.MINUTES.toMillis(5));
+        if (!episodeTitleMap.isEmpty()) CacheUtils.put(key, episodeTitleMap, TimeUnit.MINUTES.toMillis(5));
         return episodeTitleMap;
     }
 
@@ -756,19 +409,18 @@ public class BgmUtil {
      * @return
      */
     public static Integer getEps(BgmInfo bgmInfo) {
-        int eps = bgmInfo.getEps();
+        int eps = Objects.requireNonNullElse(bgmInfo.getEps(), 0);
         String subjectId = bgmInfo.getId();
         if (eps < 1) {
             return 0;
         }
+        if (StrUtil.isBlank(subjectId)) return eps;
         try {
-            int size = BgmUtil.getEpisodes(subjectId, 0).size();
-            if (size > 0) {
-                // 获取集数不为零
-                eps = size;
-            }
-        } catch (Exception e) {
-            log.error(e.getMessage(), e);
+            // The filtered page provides the full count without fetching every episode.
+            int total = episodePage(subjectId, 0, 0, 1).get("total").getAsInt();
+            if (total > 0) return total;
+        } catch (RuntimeException e) {
+            log.warn("Bangumi 剧集列表暂不可用，沿用条目提供的集数");
         }
         return eps;
     }
@@ -792,15 +444,19 @@ public class BgmUtil {
 
         BgmInfo.Images images = bgmInfo.getImages();
 
-        String image = (String) ReflectUtil.getFieldValue(images, bgmImage);
-
-        double score = Optional.ofNullable(bgmInfo.getRating())
-                .map(BgmInfo.Rating::getScore)
-                .orElse(0.0);
+        String image = images == null ? null : (String) ReflectUtil.getFieldValue(images, bgmImage);
+        Double score = score(bgmInfo);
+        if (score != null) ani.setScore(score);
+        if (eps > 0 && !Boolean.TRUE.equals(ani.getTotalEpisodeNumberLocked())) ani.setTotalEpisodeNumber(eps);
+        if (StrUtil.isBlank(ani.getCover()) && StrUtil.isBlank(image)) ani.setCover(AniUtil.saveJpg(""));
+        if (StrUtil.isNotBlank(image)) {
+            String cover = AniUtil.saveJpg(image);
+            if (!"cover.png".equals(cover) || StrUtil.isBlank(ani.getCover())) ani.setImage(image).setCover(cover);
+        }
 
         String platform = bgmInfo.getPlatform();
 
-        boolean ova = List.of("OVA", "剧场版").contains(platform.toUpperCase());
+        boolean ova = List.of("OVA", "剧场版").contains(StrUtil.nullToEmpty(platform).toUpperCase());
 
         Date date = bgmInfo.getDate();
 
@@ -811,18 +467,8 @@ public class BgmUtil {
                 .setJpTitle(bgmInfo.getName())
                 // 季
                 .setSeason(bgmInfo.getSeason())
-                // 总集数
-                .setTotalEpisodeNumber(eps)
-                // 剧场版
-                .setOva(ova)
-                // 评分
-                .setScore(score)
-                // 发布日期"
-                .setReleaseDate(date)
-                // 图片http地址
-                .setImage(image)
-                // 本地图片地址
-                .setCover(AniUtil.saveJpg(image));
+                .setOva(ova);
+        if (date != null) ani.setReleaseDate(date);
 
         // 获取tmdb标题
         String themoviedbName = TmdbUtils.getFinalName(ani);
@@ -839,8 +485,6 @@ public class BgmUtil {
         // 下载位置
         String downloadPath = SpringUtil.getBean(DownloadService.class).getDownloadPath(ani);
 
-        String completedPathTemplate = config.getCompletedPathTemplate();
-
         if (ova) {
             // 剧场版默认不开启摸鱼检测
             ani.setProcrastinating(false);
@@ -849,8 +493,7 @@ public class BgmUtil {
         return ani
                 // tmdb 标题
                 .setThemoviedbName(themoviedbName)
-                .setDownloadPath(downloadPath)
-                .setCustomCompletedPathTemplate(completedPathTemplate);
+                .setDownloadPath(downloadPath);
     }
 
 

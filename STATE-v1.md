@@ -1,15 +1,15 @@
-# 02–08 本地状态、投递恢复与逐集追更
+# 02–09 本地状态、投递恢复与逐集追更
 
-本页记录 02 的存储格式、04 的禁下与投递约定，05 的上传和消息处理，06 的重启恢复与安全清理，以及 07、08 的调度和补集。仅在临时目录和隔离环境中验证。
+本页记录 02 的存储格式、04 的禁下与投递约定，05 的上传和消息处理，06 的重启恢复与安全清理，以及 07、08 的调度和补集。09 的接口变化和字段兼容详见 [后端交接](BACKEND-09.md)。仅在临时目录和隔离环境中验证。
 
 ## 数据所有权
 
 配置根目录取 `CONFIG`，容器通常是 `/config`。仅支持一个应用进程写同一目录。两个 JSON 的 `schemaVersion` 与 SQLite 的 `PRAGMA user_version` 当前均为 1。应用版本号与格式版本相互独立。导入时生成新 `batchId`，写到两个 JSON 根对象和 `state.db.metadata`。缺少版本的旧格式要求全局对象、订阅数组、无任务库。已带版本的 JSON 缺库、混合批次、遇到不支持的版本均停止转换。
 
-- `config.v2.json` 保存全局设置。磁盘上只存 `uploadSettings`、`messageSettings` 两个数组，旧 API 的 `notificationConfigList` 在加载时组装。保留模板、重试、排序、路径、映射、凭据、事件和高级设置。废弃通知渠道与 Bangumi 账户密钥不写入新 JSON。原始副本仍含敏感字段。
+- `config.v2.json` 保存全局设置。磁盘和 API 都使用 `uploadSettings`、`messageSettings` 两个数组。`notificationConfigList` 仅用于旧格式导入。保留模板、重试、排序、路径、映射、凭据、事件和高级设置。废弃通知渠道与 Bangumi 账户密钥不写入新 JSON。原始副本仍含敏感字段。
 - `ani.v2.json` 的 `subscriptions` 保存订阅，`retiredIds` 保留已删订阅的 ID，允许历史记录继续引用。主源和备源分别持有 `sourceId`。缺失时根据订阅 ID、来源角色和备源 URL 生成，再随对象保存。备源重排保持 ID。相同 URL 的多个无 ID 备源需要先区分身份。
 - `notDownload` 继续按旧命名号解释，`legacyOffsets` 记录旧命名号到逻辑号的可能偏移。`episodeBans` 保存新禁用的逻辑集号，`torrentBans` 存储小写 hash 和别名。两个范围共用 `ruleRevision`。页面提交需带当前 `formBatch` 和修订号。规则变化递增修订，旧页面被拒绝。同名替换沿用原订阅 ID 和禁令。规则只有 JSON 一份。清缓存与任务重放不修改禁令。
-- 每条订阅的 `upload` 和 `message` 独立。显式 false 保持关闭，缺失沿用旧默认并记录差异。多个同类启用渠道拒绝切换，保留停用条目。非 qBittorrent 下载器暂停自动投递。旧 `database.db` 仍是重命名缓存。
+- 每条订阅的 `upload` 和 `message` 独立。显式 false 保持关闭，旧格式缺失时关闭并记录差异。多个同类启用渠道拒绝切换，保留停用条目。非 qBittorrent 下载器暂停自动投递。旧 `database.db` 仍是重命名缓存。
 
 ### 脱敏片段
 
@@ -18,7 +18,7 @@
 ```json
 {"notificationConfigList":[
   {"notificationType":"OPEN_LIST_UPLOAD","enable":true,"openListUploadHost":"http://fixture.invalid","openListUploadApiKey":"<脱敏>","openListUploadPath":"/dest","openListUploadLocalPathPrefix":"/downloads","openListUploadLocalOpenListPathPrefix":"/local","retry":7,"statusList":["DOWNLOAD_END"]},
-  {"notificationType":"SERVER_CHAN","enable":true,"serverChanType":"SERVER_CHAN_3","serverChanSendKey":"<脱敏>","statusList":["ERROR","OMIT"]}
+  {"notificationType":"SERVER_CHAN","enable":true,"serverChanType":"SERVER_CHAN_3","serverChan3ApiUrl":"<脱敏>","statusList":["ERROR","OMIT"]}
 ]}
 ```
 
@@ -30,8 +30,8 @@
 
 ```json
 {"schemaVersion":1,"batchId":"<批次>",
- "uploadSettings":[{"notificationType":"OPEN_LIST_UPLOAD","enable":true,"openListUploadHost":"http://fixture.invalid","openListUploadApiKey":"<脱敏>","openListUploadPath":"/dest","openListUploadLocalPathPrefix":"/downloads","openListUploadLocalOpenListPathPrefix":"/local","retry":7,"statusList":["DOWNLOAD_END"]}],
- "messageSettings":[{"notificationType":"SERVER_CHAN","enable":true,"serverChanType":"SERVER_CHAN_3","serverChanSendKey":"<脱敏>","statusList":["ERROR","OMIT"]}]}
+ "uploadSettings":[{"notificationType":"OPEN_LIST_UPLOAD","enable":true,"openListUploadHost":"http://fixture.invalid","openListUploadApiKey":"<脱敏>","openListUploadPath":"/dest","openListUploadLocalPathPrefix":"/downloads","openListUploadLocalOpenListPathPrefix":"/local","retry":7,"openListUploadNoOverwriteConfirmed":false}],
+ "messageSettings":[{"notificationType":"SERVER_CHAN","enable":true,"serverChanType":"SERVER_CHAN_3","serverChan3ApiUrl":"<脱敏>","statusList":["ERROR","OMIT"]}]}
 ```
 
 ```json

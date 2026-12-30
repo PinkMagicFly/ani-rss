@@ -49,7 +49,7 @@ public class FileUtils {
     }
 
     /**
-     * 获取绝对路径 并把 windows 狗日的 \ 转换为 /
+     * 获取绝对路径，统一路径分隔符
      *
      * @param file
      * @return
@@ -71,7 +71,7 @@ public class FileUtils {
     }
 
     /**
-     * 获取绝对路径 并把 windows 狗日的 \ 转换为 /
+     * 获取绝对路径，统一路径分隔符
      *
      * @param absolutePath
      * @return

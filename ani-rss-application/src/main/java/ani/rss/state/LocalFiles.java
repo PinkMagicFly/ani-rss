@@ -54,7 +54,6 @@ public final class LocalFiles {
     }
 
     private static void force(Path path) throws IOException {
-        if (File.separatorChar == '\\' && Files.isDirectory(path)) return;
         try (FileChannel channel = FileChannel.open(path, Files.isDirectory(path) ? READ : WRITE)) {
             channel.force(true);
         }
@@ -152,7 +151,7 @@ public final class LocalFiles {
                     Files.copy(root.resolve(CONFIG), stage.resolve(CONFIG));
                 } else {
                     if (Files.exists(root.resolve(ANI))) throw new IOException("缺少 config.v2.json");
-                    Files.writeString(stage.resolve(CONFIG), ani.rss.commons.GsonStatic.toJson(ConfigUtil.defaults()));
+                    Files.writeString(stage.resolve(CONFIG), ani.rss.commons.GsonStatic.toJson(ConfigUtil.defaults().setUploadSettings(null).setMessageSettings(null)));
                 }
                 if (Files.exists(root.resolve(ANI))) Files.copy(root.resolve(ANI), stage.resolve(ANI));
                 else {

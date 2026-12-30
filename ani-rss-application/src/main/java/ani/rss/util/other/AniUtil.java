@@ -20,6 +20,8 @@ import wushuo.tmdb.api.entity.Tmdb;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -201,14 +203,24 @@ public class AniUtil {
             if (file.exists() && !isOverride) {
                 return filename;
             }
-            FileUtil.del(file);
             try {
-                HttpReq.get(coverUrl)
-                        .then(res -> FileUtil.writeFromStream(res.bodyStream(), file));
+                byte[] bytes = HttpReq.get(coverUrl).thenFunction(res -> {
+                    HttpReq.assertStatus(res);
+                    return res.bodyBytes();
+                });
+                if (bytes.length == 0) throw new java.io.IOException("封面为空");
+                var temp = Files.createTempFile(file.toPath().getParent(), ".cover-", ".tmp");
+                try {
+                    Files.write(temp, bytes);
+                    Files.move(temp, file.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                            StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(temp);
+                }
                 return filename;
             } catch (Exception e) {
-                log.error(e.getMessage(), e);
-                return cover;
+                log.warn("封面更新失败，保留已有图片 {}", e.getClass().getSimpleName());
+                return file.exists() ? filename : cover;
             }
         }
     }
@@ -309,6 +321,7 @@ public class AniUtil {
                 .setGlobalExclude(false)
                 .setCurrentEpisodeNumber(0)
                 .setTotalEpisodeNumber(0)
+                .setTotalEpisodeNumberLocked(false)
                 .setMatch(List.of())
                 .setExclude(List.of("720[Pp]", "\\d-\\d", "合集", "特别篇"))
                 .setBgmUrl("")
@@ -331,14 +344,9 @@ public class AniUtil {
                 .setProcrastinating(true)
                 .setCustomRenameTemplate(config.getRenameTemplate())
                 .setCustomRenameTemplateEnable(false)
-                .setCustomPriorityKeywordsEnable(false)
-                .setCustomPriorityKeywords(new ArrayList<>())
                 .setMessage(true)
                 .setCustomUploadPathTarget("")
                 .setCustomUploadEnable(false)
-                .setCompleted(false)
-                .setCustomCompleted(false)
-                .setCustomCompletedPathTemplate("")
                 .setCustomTags(new ArrayList<>())
                 .setCustomTagsEnable(false);
     }

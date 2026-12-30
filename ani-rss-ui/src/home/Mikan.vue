@@ -85,6 +85,7 @@
                               {{ it['score'].toFixed(1) }}
                             </h4>
                           </div>
+                          <span v-else class="score-margin">暂无评分</span>
                           <el-badge v-if="it['exists']" class="item badge-margin" type="primary"
                                     value="已订阅"/>
                         </div>

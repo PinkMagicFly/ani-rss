@@ -131,8 +131,10 @@ public class RenameUtil {
 
         if (!preview) renameTemplate = replaceEpisodeTitle(renameTemplate, renameEpisode, ani);
 
-        String bgmId = preview ? previewSubjectId(ani) : BgmUtil.getSubjectId(ani);
-        renameTemplate = renameTemplate.replace("${bgmId}", bgmId);
+        if (renameTemplate.contains("${bgmId}")) {
+            String bgmId = preview ? previewSubjectId(ani) : BgmUtil.getSubjectId(ani);
+            renameTemplate = renameTemplate.replace("${bgmId}", bgmId);
+        }
 
         if (renameTemplate.contains("${jpTitle}")) {
             String jpTitle = preview ? StrUtil.blankToDefault(ani.getJpTitle(), "${jpTitle}") : getJpTitle(ani);

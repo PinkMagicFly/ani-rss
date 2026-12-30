@@ -92,6 +92,9 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
                     exchange.sendResponseHeaders(Integer.parseInt(reply.substring(5)), -1);
                     return;
                 }
+                if (route.equals("GET /trackers")) exchange.getResponseHeaders().set("Content-Type", "text/plain");
+                if (exchange.getRequestHeaders().containsKey("Authorization") && path.startsWith("/v0/"))
+                    requests.merge("unexpected Authorization", 1, Integer::sum);
                 byte[] bytes = reply.getBytes(UTF_8);
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);

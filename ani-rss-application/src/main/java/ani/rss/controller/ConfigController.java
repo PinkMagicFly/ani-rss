@@ -4,12 +4,11 @@ import ani.rss.annotation.Auth;
 import ani.rss.commons.FileUtils;
 import ani.rss.commons.MavenUtils;
 import ani.rss.config.CronConfig;
-import ani.rss.download.BaseDownload;
+import ani.rss.download.qBittorrent;
 import ani.rss.entity.Config;
 import ani.rss.entity.Global;
 import ani.rss.entity.Login;
 import ani.rss.entity.ProxyTest;
-import ani.rss.entity.web.ContentType;
 import ani.rss.entity.web.Header;
 import ani.rss.entity.web.Result;
 import ani.rss.entity.web.ResultCode;
@@ -17,7 +16,6 @@ import ani.rss.service.ClearService;
 import ani.rss.service.TaskService;
 import ani.rss.task.RssTask;
 import ani.rss.util.basic.HttpReq;
-import ani.rss.util.other.AfdianUtil;
 import ani.rss.state.LocalFiles;
 import ani.rss.state.Activity;
 import ani.rss.util.other.ConfigUtil;
@@ -27,7 +25,6 @@ import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.codec.Base64;
 import cn.hutool.core.date.LocalDateTimeUtil;
 import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.io.IoUtil;
 import cn.hutool.core.io.resource.ResourceUtil;
 import cn.hutool.core.lang.Assert;
 import cn.hutool.core.text.StrFormatter;
@@ -85,8 +82,7 @@ public class ConfigController extends BaseController {
         Config config = ObjectUtil.clone(ConfigUtil.CONFIG);
         config.getLogin().setPassword("");
         config.setVersion(version)
-                .setBuildInfo(buildInfo)
-                .setVerifyExpirationTime(AfdianUtil.verifyExpirationTime());
+                .setBuildInfo(buildInfo);
         return Result.success(config);
     }
 
@@ -105,10 +101,6 @@ public class ConfigController extends BaseController {
         Integer renameSleepSeconds = config.getRenameSleepSeconds();
         Integer sleep = config.getRssSleepMinutes();
         String download = config.getDownloadToolType();
-
-        newConfig.setExpirationTime(null)
-                .setOutTradeNo(null)
-                .setTryOut(null);
 
         CopyOptions copyOptions = CopyOptions
                 .create()
@@ -226,46 +218,13 @@ public class ConfigController extends BaseController {
     @PostMapping("/downloadLoginTest")
     public Result<Void> downloadLoginTest(@RequestBody Config config) {
         ConfigUtil.format(config);
-        String download = config.getDownloadToolType();
-        Class<BaseDownload> loadClass = ClassUtil.loadClass("ani.rss.download." + download);
-        BaseDownload baseDownload = SpringUtil.getBean(loadClass);
+        if (!"qBittorrent".equals(config.getDownloadToolType())) return Result.error("请先配置 qBittorrent");
+        qBittorrent baseDownload = SpringUtil.getBean(qBittorrent.class);
         Boolean login = baseDownload.login(true, config);
         if (login) {
             return Result.success("登录成功");
         }
         return Result.error("登录失败");
-    }
-
-    @Operation(summary = "自定义JS")
-    @GetMapping("/custom.js")
-    public void customJs() throws IOException {
-        HttpServletResponse response = Global.RESPONSE.get();
-        setCacheControl(response, 0);
-
-        String customJs = ConfigUtil.CONFIG.getCustomJs();
-        customJs = StrUtil.blankToDefault(customJs, "// empty js");
-
-        response.setContentType(ContentType.JAVASCRIPT);
-        response.setContentLength(customJs.length());
-        @Cleanup
-        OutputStream outputStream = response.getOutputStream();
-        IoUtil.writeUtf8(outputStream, true, customJs);
-    }
-
-    @Operation(summary = "自定义CSS")
-    @GetMapping("/custom.css")
-    public void customCss() throws IOException {
-        HttpServletResponse response = Global.RESPONSE.get();
-        setCacheControl(response, 0);
-
-        String customCss = ConfigUtil.CONFIG.getCustomCss();
-        customCss = StrUtil.blankToDefault(customCss, "/* empty css */");
-
-        response.setContentType(ContentType.TEXT_CSS);
-        response.setContentLength(customCss.length());
-        @Cleanup
-        OutputStream outputStream = response.getOutputStream();
-        IoUtil.writeUtf8(outputStream, true, customCss);
     }
 
     @Auth

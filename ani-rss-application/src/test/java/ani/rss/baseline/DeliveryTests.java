@@ -14,7 +14,6 @@ import ani.rss.state.*;
 import ani.rss.state.DeliveryJournal.Row;
 import ani.rss.util.other.AniUtil;
 import ani.rss.util.other.ConfigUtil;
-import ani.rss.util.other.NotificationUtil;
 import cn.hutool.core.bean.BeanUtil;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -44,7 +43,8 @@ class DeliveryTests {
     private final List<Ani> subscriptions = List.copyOf(AniUtil.ANI_LIST);
     private LocalServices local;
     private Ani ani;
-    private NotificationConfig upload, channel;
+    private UploadConfig upload;
+    private NotificationConfig channel;
     private DeliveryJournal journal;
     private DownloadCompletion completion;
     private TorrentsInfo info;
@@ -63,16 +63,15 @@ class DeliveryTests {
         ani = AniUtil.createAni().setTitle("Orbit").setSeason(2).setUpload(true).setMessage(true);
         AniUtil.ANI_LIST.clear();
         AniUtil.ANI_LIST.add(ani);
-        upload = NotificationConfig.createNotificationConfig().setEnable(true)
-                .setNotificationType(NotificationTypeEnum.OPEN_LIST_UPLOAD).setOpenListUploadHost(local.base)
+        upload = new UploadConfig().setEnable(true).setOpenListUploadLocalOpenListPathPrefix("/local")
+                .setOpenListUploadHost(local.base)
                 .setOpenListUploadApiKey("sample").setOpenListUploadNoOverwriteConfirmed(true)
-                .setOpenListUploadLocalPathPrefix(dir.getParent().toString()).setOpenListUploadPath("/115/${title}/Season ${season}")
-                .setStatusList(List.of());
+                .setOpenListUploadLocalPathPrefix(dir.getParent().toString()).setOpenListUploadPath("/115/${title}/Season ${season}");
         channel = NotificationConfig.createNotificationConfig().setEnable(true)
-                .setNotificationType(NotificationTypeEnum.SERVER_CHAN).setServerChanType(ServerChanTypeEnum.SERVER_CHAN_3)
+                .setServerChanType(ServerChanTypeEnum.SERVER_CHAN_3)
                 .setServerChan3ApiUrl(local.base + "/send/sample.send").setRetry(1)
                 .setNotificationTemplate("${action} ${text}").setStatusList(List.of(NotificationStatusEnum.DOWNLOAD_END));
-        CONFIG.setDownloadToolHost(local.base).setNotificationConfigList(List.of(upload, channel));
+        CONFIG.setDownloadToolHost(local.base).setUploadSettings(List.of(upload)).setMessageSettings(List.of(channel));
         info = new TorrentsInfo().setHash(HASH).setName("Orbit S02E01").setDownloadDir(dir.toString())
                 .setTags(List.of("RENAME")).setState(TorrentsInfo.State.stalledUP);
         StateStore store = new StateStore(temp);
@@ -124,10 +123,9 @@ class DeliveryTests {
     }
     private int count(String route) { return local.calls().getOrDefault(route, 0); }
 
-    @Test void notificationRegistryKeepsServerChanTestButNeverBypassesJournal() {
-        assertTrue(NotificationUtil.NOTIFICATION_MAP.containsKey(NotificationTypeEnum.SERVER_CHAN));
-        assertFalse(NotificationUtil.NOTIFICATION_MAP.containsKey(NotificationTypeEnum.OPEN_LIST_UPLOAD));
-        NotificationUtil.send(CONFIG, ani, "scheduled", NotificationStatusEnum.DOWNLOAD_END);
+    @Test void selectingAMessageDoesNotBypassJournal() {
+        assertSame(channel, DownloadCompletion.selected(ani, NotificationStatusEnum.DOWNLOAD_END));
+        assertSame(upload, DownloadCompletion.uploadConfig());
         assertEquals(0, count(PUSH));
     }
     private void poll() throws Exception {
@@ -141,7 +139,6 @@ class DeliveryTests {
     @CsvSource({"true,true","true,false","false,true","false,false"})
     void switches(boolean uploading, boolean messaging) throws Exception {
         ani.setUpload(uploading).setMessage(messaging);
-        assertFalse(NotificationUtil.NOTIFICATION_MAP.containsKey(NotificationTypeEnum.OPEN_LIST_UPLOAD));
         register();
         assertEquals(uploading, copy(), journal.list().toString());
         assertEquals(messaging, push());

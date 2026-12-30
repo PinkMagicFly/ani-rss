@@ -1,18 +1,12 @@
 package ani.rss.util.other;
 
-import ani.rss.commons.GsonStatic;
 import ani.rss.entity.*;
 import ani.rss.util.basic.HttpReq;
-import cn.hutool.core.collection.ListUtil;
 import cn.hutool.core.lang.Assert;
-import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.core.util.URLUtil;
-import cn.hutool.crypto.SecureUtil;
 import cn.hutool.http.HttpUtil;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import lombok.extern.slf4j.Slf4j;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
@@ -22,8 +16,6 @@ import org.jsoup.select.Elements;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -44,40 +36,39 @@ public class MikanUtil {
      * @return
      */
     public static Mikan list(String text, Mikan.Season season) {
-        AtomicReference<JsonObject> scoreAtomicReference = new AtomicReference<>();
-        AtomicReference<Mikan> mikanAtomicReference = new AtomicReference<>();
-
-        // 并行获取 mikan 番剧列表及其评分
-        CompletableFuture.allOf(
-                CompletableFuture.runAsync(() -> {
-                    JsonObject score = getScore();
-                    scoreAtomicReference.set(score);
-                }),
-                CompletableFuture.runAsync(() -> {
-                    Mikan mikan = search(text, season);
-                    mikanAtomicReference.set(mikan);
-                })
-        ).join();
-
-        JsonObject jsonObject = scoreAtomicReference.get();
-        Mikan mikan = mikanAtomicReference.get();
-
-        List<Mikan.Item> items = mikan.getItems();
-        for (Mikan.Item item : items) {
-            List<MikanInfo> mikanInfos = item.getItems();
-            for (MikanInfo mikanInfo : mikanInfos) {
-                String url = mikanInfo.getUrl();
-                String id = ReUtil.get("\\d+(/)?$", url, 0);
-                id = StrUtil.blankToDefault(id, "");
-                Double score = Optional.ofNullable(jsonObject.get(id))
-                        .map(JsonElement::getAsDouble)
-                        .orElse(0.0);
-                mikanInfo.setScore(score);
-            }
-            ListUtil.sort(mikanInfos, Comparator.comparingDouble(MikanInfo::getScore).reversed());
-        }
-
+        Mikan mikan = search(text, season);
+        applyScores(mikan, AniUtil.ANI_LIST);
         return mikan;
+    }
+
+    // Mikan and Bangumi use different ID spaces. Never join by title or numeric coincidence.
+    public static void applyScores(Mikan mikan, List<Ani> subscriptions) {
+        Map<String, Set<String>> links = new HashMap<>();
+        Map<String, Double> scores = new HashMap<>();
+        for (Ani ani : subscriptions) {
+            String subject = subjectId(ani.getBgmUrl());
+            if (subject == null) continue;
+            Double score = ani.getScore();
+            if (score != null && score > 0 && score <= 10) scores.put(subject, score);
+            if (!"mikan".equals(ani.getType())) continue;
+            String id = AniUtil.getBangumiId(ani);
+            if (StrUtil.isNotBlank(id)) links.computeIfAbsent(id, ignored -> new HashSet<>()).add(subject);
+        }
+        for (Mikan.Item group : mikan.getItems()) {
+            for (MikanInfo row : group.getItems()) {
+                String subject = subjectId(row.getBgmUrl());
+                Set<String> linked = links.get(row.getBangumiId());
+                if (subject == null && linked != null && linked.size() == 1) subject = linked.iterator().next();
+                Double cached = BgmUtil.cachedScore(subject);
+                row.setScore(cached != null ? cached : scores.get(subject));
+            }
+            group.getItems().sort(Comparator.comparing(MikanInfo::getScore, Comparator.nullsLast(Comparator.reverseOrder())));
+        }
+    }
+
+    private static String subjectId(String url) {
+        if (StrUtil.isBlank(url)) return null;
+        return ReUtil.get("^https?://(?:bgm\\.tv|bangumi\\.tv|chii\\.in)/subject/([0-9]+)/?$", url, 1);
     }
 
     public static Mikan search(String text, Mikan.Season season) {
@@ -158,7 +149,7 @@ public class MikanUtil {
                             String href = getMikanHost() + aa.get(0).attr("href");
                             String title = aa.get(0).text();
 
-                            String id = ReUtil.get("\\d+(/)?$", href, 0);
+                            String id = ReUtil.get("/Home/Bangumi/([0-9]+)/?$", href, 1);
                             id = StrUtil.blankToDefault(id, "");
                             mikanInfos.add(
                                     new MikanInfo()
@@ -166,7 +157,7 @@ public class MikanUtil {
                                             .setTitle(title)
                                             .setUrl(href)
                                             .setExists(bangumiIdSet.contains(id))
-                                            .setScore(0.0)
+                                            .setBangumiId(id)
                             );
                         }
                         return mikanInfos;
@@ -276,7 +267,7 @@ public class MikanUtil {
                 .thenFunction(res -> {
                     MikanInfo mikanInfo = new MikanInfo();
 
-                    mikanInfo.setUrl(url);
+                    mikanInfo.setUrl(url).setBangumiId(bangumiId);
 
                     Document html = Jsoup.parse(res.body());
 
@@ -371,9 +362,8 @@ public class MikanUtil {
         String bgmUrl = mikanInfo.getBgmUrl();
         List<Mikan.Group> groups = mikanInfo.getGroups();
 
-        ani
-                .setMikanTitle(title)
-                .setBgmUrl(bgmUrl);
+        if (StrUtil.isNotBlank(title)) ani.setMikanTitle(title);
+        if (subjectId(bgmUrl) != null) ani.setBgmUrl(bgmUrl);
 
         for (Mikan.Group group : groups) {
             String id = group.getSubgroupId();
@@ -401,38 +391,4 @@ public class MikanUtil {
         }
         return "";
     }
-
-    public static JsonObject getScore() {
-        if (!AfdianUtil.verifyExpirationTime()) {
-            return new JsonObject();
-        }
-        Config config = ConfigUtil.CONFIG;
-        String outTradeNo = config.getOutTradeNo();
-        boolean tryOut = config.getTryOut();
-        if (StrUtil.isBlank(outTradeNo) || tryOut) {
-            return new JsonObject();
-        }
-
-        JsonObject jsonObject = new JsonObject();
-        try {
-            String url = StrFormatter.format(
-                    "https://cache.wushuo.top/mikan/score/{}",
-                    SecureUtil.sha256(outTradeNo)
-            );
-            jsonObject = HttpReq.get(url)
-                    .timeout(1000 * 5)
-                    .thenFunction(res -> {
-                        int status = res.getStatus();
-                        if (status == 404) {
-                            return new JsonObject();
-                        }
-                        HttpReq.assertStatus(res);
-                        return GsonStatic.fromJson(res.body(), JsonObject.class);
-                    });
-        } catch (Exception e) {
-            log.error(e.getMessage(), e);
-        }
-        return jsonObject;
-    }
-
 }

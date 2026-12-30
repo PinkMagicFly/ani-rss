@@ -208,13 +208,15 @@ class RecoveryTests {
         assertFalse(json.contains("notificationConfigList"));
         var batch = batch();
         assertEquals(34, batch.config().getRssSleepMinutes());
-        var list = batch.config().getNotificationConfigList();
-        assertEquals(2, list.size());
-        assertEquals(7, list.get(0).getRetry());
-        assertEquals("/mapped", list.get(0).getOpenListUploadLocalOpenListPathPrefix());
-        assertEquals("test", list.get(0).getOpenListUploadApiKey());
-        assertEquals("SERVER_CHAN_3", list.get(1).getServerChanType().name());
-        assertEquals("[ERROR, OMIT]", list.get(1).getStatusList().toString());
+        var upload = batch.config().getUploadSettings().get(0);
+        var message = batch.config().getMessageSettings().get(0);
+        assertEquals(7, upload.getRetry());
+        assertEquals("/mapped", upload.getOpenListUploadLocalOpenListPathPrefix());
+        assertEquals("test", upload.getOpenListUploadApiKey());
+        assertEquals("SERVER_CHAN_3", message.getServerChanType().name());
+        assertEquals("[ERROR, OMIT]", message.getStatusList().toString());
+        assertFalse(message.getEnable());
+        assertNull(message.getServerChanSendKey());
         var current = batch.subscriptions().get(0);
         var stale = batch().subscriptions().get(0);
         var edited = batch().subscriptions().get(0);
@@ -238,6 +240,79 @@ class RecoveryTests {
         String conflict = channels.replace("SERVER_CHAN\"", "OPEN_LIST_UPLOAD\"");
         assertThrows(IllegalArgumentException.class, () -> files.restore(new ByteArrayInputStream(archive(Map.of(CONFIG, conflict.getBytes()))), runtime));
     }
+    @Test
+    void legacyDisabledChannelsUnknownEnumsAndNullSwitchesStayInactive() throws Exception {
+        String old = """
+                {"downloadToolType":"Transmission","downloadToolPassword":"retired-key",
+                 "bgmTokenType":"AUTO","bgmRefreshToken":"retired-key","githubToken":"retired-key",
+                 "outTradeNo":"retired-key","customJs":"retired-key","upload":null,
+                 "notificationConfigList":[null,{"notificationType":"OLD","enable":true,"shell":"retired-key"},
+                   {"notificationType":"SERVER_CHAN","enable":null,"serverChanType":"SERVER_CHAN",
+                    "serverChanSendKey":"retired-key","statusList":["DOWNLOAD_START"]},
+                   {"notificationType":"OPEN_LIST_UPLOAD","enable":false,"openListUploadApiKey":"retired-key"},
+                   {"notificationType":"SERVER_CHAN","enable":true,"serverChanType":"UNKNOWN",
+                    "serverChanSendKey":"retired-key","statusList":[null,"OLD"]}]}
+                """;
+        var list = read(FIXTURES.resolve(ANI)).getAsJsonArray();
+        var first = list.get(0).getAsJsonObject();
+        for (String name : List.of("enable", "upload", "message")) first.add(name, com.google.gson.JsonNull.INSTANCE);
+        first.addProperty("customCompletedPathTemplate", "retired-key");
+        first.addProperty("totalEpisodeNumberLocked", true);
+        byte[] input = archive(Map.of(CONFIG, old.getBytes(), ANI, list.toString().getBytes()));
+        String report = files.restore(new ByteArrayInputStream(input), runtime);
+        assertTrue(report.contains("暂停自动投递"));
+        assertFalse((report + Files.readString(root.resolve(CONFIG)) + Files.readString(root.resolve(ANI))).contains("retired-key"));
+        var data = batch();
+        var config = data.config();
+        assertEquals("", config.getDownloadToolType());
+        assertFalse(config.getUpload());
+        assertTrue(config.getUploadSettings().stream().noneMatch(n -> n.getEnable()));
+        assertTrue(config.getMessageSettings().stream().noneMatch(n -> n.getEnable()));
+        var ani = data.subscriptions().get(0);
+        assertTrue(ani.getTotalEpisodeNumberLocked());
+        assertFalse(ani.getEnable() || ani.getUpload() || ani.getMessage());
+        assertEquals("0", sql("SELECT count(*) FROM work"));
+    }
+
+    @Test
+    void nullOrMissingDownloadTypeDoesNotInheritDefaultAndExportDropsStaleSecrets() throws Exception {
+        for (String old : List.of("{}", "{\"downloadToolType\":null}", "{\"downloadToolType\":\"other\"}")) {
+            files.restore(new ByteArrayInputStream(archive(Map.of(CONFIG, old.getBytes()))), runtime);
+            assertEquals("", batch().config().getDownloadToolType());
+        }
+        var json = read(root.resolve(CONFIG)).getAsJsonObject();
+        json.addProperty("githubToken", "retired-key");
+        json.addProperty("bgmToken", "retired-key");
+        Files.writeString(root.resolve(CONFIG), json.toString());
+        var output = new ByteArrayOutputStream();
+        files.snapshot(output);
+        Path dir = Files.createTempDirectory(root, "export");
+        Archive.extract(new ByteArrayInputStream(output.toByteArray()), dir, new HashSet<>());
+        assertFalse(Files.readString(dir.resolve(CONFIG)).contains("retired-key"));
+        assertTrue(Files.readString(root.resolve(CONFIG)).contains("retired-key"));
+    }
+
+    @Test
+    void validServerChanVariantsPreserveOnlyTheirOwnCredentials() throws Exception {
+        for (boolean v3 : List.of(false, true)) {
+            String old = """
+                    {"downloadToolType":"qBittorrent","notificationConfigList":[{"notificationType":"SERVER_CHAN",
+                     "enable":true,"serverChanType":"%s","retry":4,"statusList":["DOWNLOAD_END","old"],
+                     "serverChanSendKey":"example-key","serverChan3ApiUrl":"https://example.invalid/send",
+                     "openListUploadApiKey":"retired-key","telegramBotToken":"retired-key"}]}
+                    """.formatted(v3 ? "SERVER_CHAN_3" : "SERVER_CHAN");
+            files.restore(new ByteArrayInputStream(archive(Map.of(CONFIG, old.getBytes()))), runtime);
+            var n = batch().config().getMessageSettings().get(0);
+            assertTrue(n.getEnable());
+            assertEquals(4, n.getRetry());
+            assertEquals("[DOWNLOAD_END]", n.getStatusList().toString());
+            String saved = Files.readString(root.resolve(CONFIG));
+            assertFalse(saved.contains("retired-key"));
+            assertEquals(v3, saved.contains("example.invalid/send"));
+            assertEquals(!v3, saved.contains("example-key"));
+        }
+    }
+
     @Test
     void noSpaceDuringStagingOrWriteLeavesOldBatchIntact() throws Exception {
         String config = Files.readString(root.resolve(CONFIG));

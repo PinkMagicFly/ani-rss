@@ -398,29 +398,7 @@ public class qBittorrent implements BaseDownload {
             return false;
         }
 
-        Ani ani = aniOpt.get();
-
-        List<String> priorityKeywords = getPriorityKeywords(config, ani);
-
         List<FileEntity> files = files(torrentsInfo, true, config);
-
-        if (!priorityKeywords.isEmpty()) {
-            files = files.stream()
-                    .sorted(Comparator.comparingInt(file -> {
-                        String fileName = file.getName();
-                        int minIndex = Integer.MAX_VALUE;
-                        for (int i = 0; i < priorityKeywords.size(); i++) {
-                            String priorityKeyword = priorityKeywords.get(i);
-                            if (!fileName.contains(priorityKeyword)) {
-                                continue;
-                            }
-                            minIndex = Math.min(minIndex, i);
-                        }
-                        return minIndex;
-                    }))
-                    .toList();
-        }
-
         List<String> names = files.stream()
                 .map(FileEntity::getName)
                 .toList();
@@ -597,21 +575,4 @@ public class qBittorrent implements BaseDownload {
          */
         private Integer priority;
     }
-
-    private static List<String> getPriorityKeywords(Config config, Ani ani) {
-        Boolean priorityKeywordsEnable = config.getPriorityKeywordsEnable();
-        Boolean customPriorityKeywordsEnable = ani.getCustomPriorityKeywordsEnable();
-
-        if (customPriorityKeywordsEnable) {
-            return ani.getCustomPriorityKeywords();
-        }
-
-        if (priorityKeywordsEnable) {
-            return config.getPriorityKeywords();
-        }
-
-        return new ArrayList<>();
-    }
-
-
 }

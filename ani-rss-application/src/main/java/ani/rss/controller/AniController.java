@@ -33,6 +33,7 @@ import cn.hutool.core.lang.Assert;
 import cn.hutool.core.lang.UUID;
 import cn.hutool.core.thread.ThreadUtil;
 import cn.hutool.core.util.ObjectUtil;
+import cn.hutool.core.util.StrUtil;
 import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.URLUtil;
 import io.swagger.v3.oas.annotations.Operation;
@@ -148,6 +149,8 @@ public class AniController extends BaseController {
                 return Result.error("修改失败");
             }
             SubscriptionRules.edit(first.get(), ani);
+            if (ani.getTotalEpisodeNumberLocked() == null)
+                ani.setTotalEpisodeNumberLocked(first.get().getTotalEpisodeNumberLocked());
             if (ani.getUpload() == null) ani.setUpload(first.get().getUpload());
             if (ani.getMessage() == null) ani.setMessage(first.get().getMessage());
             HttpServletRequest request = Global.REQUEST.get();
@@ -372,7 +375,7 @@ public class AniController extends BaseController {
                 try {
                     bgmInfo = BgmUtil.getBgmInfo(ani);
                 } catch (Exception e) {
-                    log.error(e.getMessage(), e);
+                    log.warn("{} Bangumi 资料更新失败，保留原值，请手动核对", ani.getTitle());
                     continue;
                 }
                 Boolean b = aniService.updateTotalEpisodeNumber(ani, bgmInfo, force);
@@ -508,8 +511,8 @@ public class AniController extends BaseController {
                     String cover = AniUtil.saveJpg(image);
                     ani.setCover(cover)
                             .setId(UUID.fastUUID().toString());
-                    if (ani.getUpload() == null) ani.setUpload(ConfigUtil.CONFIG.getUpload());
-                    if (ani.getMessage() == null) ani.setMessage(true);
+                    if (ani.getUpload() == null) ani.setUpload(false);
+                    if (ani.getMessage() == null) ani.setMessage(false);
                     ani.setTracking(null).setRssChecks(Map.of());
                     SubscriptionRules.initialize(ani);
                     next.add(ani);
@@ -527,6 +530,8 @@ public class AniController extends BaseController {
                 ani.setCover(cover);
 
                 SubscriptionRules.preserve(first.get(), ani);
+                if (ani.getTotalEpisodeNumberLocked() == null)
+                    ani.setTotalEpisodeNumberLocked(first.get().getTotalEpisodeNumberLocked());
                 if (ani.getUpload() == null) ani.setUpload(first.get().getUpload());
                 if (ani.getMessage() == null) ani.setMessage(first.get().getMessage());
                 String[] ignoreProperties = new String[]{"id", "currentEpisodeNumber", "lastDownloadTime", "lastRssCheckTime", "lastRssScheduleTriggerTime", "rssChecks"};
@@ -546,6 +551,8 @@ public class AniController extends BaseController {
     @PostMapping("/refreshCover")
     public Result<String> refreshCover(@RequestBody Ani ani) {
         String s = AniUtil.saveJpg(ani.getImage(), true);
+        if ("cover.png".equals(s) && StrUtil.isNotBlank(ani.getCover()))
+            return Result.error("封面刷新失败，保留原图，请手动核对");
         return Result.success(r -> r.setData(s));
     }
 

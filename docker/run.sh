@@ -3,19 +3,12 @@
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 
-path="./"
 jar="ani-rss.jar"
-jar_path=$path$jar
+jar_path="./$jar"
 
-if [ ! -f $jar_path ]; then
-    url="https://github.com/wushuo894/ani-rss/releases/latest/download/ani-rss.jar"
-    wget -O $jar_path $url
-
-    if [ $? -eq 0 ]; then
-        echo "$jar_path 下载成功！"
-    else
-        echo "$jar_path 下载失败。"
-    fi
+if [ ! -s "$jar_path" ]; then
+    echo "缺少镜像内置的 $jar_path" >&2
+    exit 1
 fi
 
 stop() {

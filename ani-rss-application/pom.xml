@@ -34,10 +34,6 @@
 
     <dependencies>
         <dependency>
-            <groupId>org.commonmark</groupId>
-            <artifactId>commonmark</artifactId>
-        </dependency>
-        <dependency>
             <groupId>org.thymeleaf</groupId>
             <artifactId>thymeleaf</artifactId>
         </dependency>
@@ -48,10 +44,6 @@
         <dependency>
             <groupId>org.xerial</groupId>
             <artifactId>sqlite-jdbc</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>com.sun.mail</groupId>
-            <artifactId>jakarta.mail</artifactId>
         </dependency>
         <dependency>
             <groupId>io.github.biezhi</groupId>
@@ -149,6 +141,14 @@
 
     <build>
         <finalName>ani-rss</finalName>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <excludes>
+                    <exclude>**/*.exe</exclude>
+                </excludes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
@@ -156,57 +156,6 @@
                 <configuration>
                     <mainClass>ani.rss.AniRssApplication</mainClass>
                 </configuration>
-            </plugin>
-            <plugin>
-                <groupId>com.akathist.maven.plugins.launch4j</groupId>
-                <artifactId>launch4j-maven-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>l4j</id>
-                        <phase>package</phase>
-                        <goals>
-                            <goal>launch4j</goal>
-                        </goals>
-                        <configuration>
-                            <headerType>gui</headerType>
-                            <outfile>target/ani-rss.exe</outfile>
-                            <jar>target/ani-rss.jar</jar>
-                            <errTitle>Java environment is required!</errTitle>
-                            <cmdLine>--gui</cmdLine>
-                            <chdir>.</chdir>
-                            <priority>normal</priority>
-                            <downloadUrl>https://adoptium.net/zh-CN/</downloadUrl>
-                            <supportUrl>https://whichjdk.com/</supportUrl>
-                            <stayAlive>false</stayAlive>
-                            <restartOnCrash>false</restartOnCrash>
-                            <icon>${project.parent.basedir}/ani-rss-ui/public/favicon.ico</icon>
-                            <singleInstance>
-                                <mutexName>ani-rss (${project.version})</mutexName>
-                                <windowTitle>ani-rss (${project.version})</windowTitle>
-                            </singleInstance>
-                            <jre>
-                                <path>%JAVA_HOME%/bin;%PATH%</path>
-                                <minVersion>17</minVersion>
-                                <opts>
-                                    <opt>-Xms60m -Xmx1g -Xss256k</opt>
-                                    <opt>--enable-native-access=ALL-UNNAMED</opt>
-                                    <opt>-XX:+UseCompactObjectHeaders</opt>
-                                    <opt>-XX:+IgnoreUnrecognizedVMOptions</opt>
-                                    <opt>--add-opens=java.base/java.net=ALL-UNNAMED</opt>
-                                    <opt>--add-opens=java.base/sun.net.www.protocol.https=ALL-UNNAMED</opt>
-                                </opts>
-                            </jre>
-                            <versionInfo>
-                                <fileDescription>https://docs.wushuo.top/</fileDescription>
-                                <copyright>Copyright (C) 2024-2025</copyright>
-                                <productName>${project.artifactId}</productName>
-                                <internalName>${project.artifactId}</internalName>
-                                <originalFilename>ani-rss.exe</originalFilename>
-                                <language>SIMPLIFIED_CHINESE</language>
-                            </versionInfo>
-                        </configuration>
-                    </execution>
-                </executions>
             </plugin>
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>

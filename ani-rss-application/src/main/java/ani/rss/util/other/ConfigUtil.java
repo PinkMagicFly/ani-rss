@@ -4,9 +4,7 @@ import ani.rss.commons.FileUtils;
 import ani.rss.commons.URLUtils;
 import ani.rss.entity.Config;
 import ani.rss.entity.Login;
-import ani.rss.entity.NotificationConfig;
 import ani.rss.entity.RssDownloadRuleTemplate;
-import ani.rss.enums.BgmTokenTypeEnum;
 import ani.rss.enums.SortTypeEnum;
 import ani.rss.state.LocalFiles;
 import ani.rss.state.Settings;
@@ -54,11 +52,9 @@ public class ConfigUtil {
 
         String downloadPath = FileUtils.getAbsolutePath(new File(rootPath + "/番剧"));
         String ovaDownloadPath = FileUtils.getAbsolutePath(new File(rootPath + "/剧场版"));
-        String completedPath = FileUtils.getAbsolutePath(new File(rootPath + "/已完结番剧"));
 
         String downloadPathTemplate = StrFormatter.format("{}/${title}/Season ${season}", downloadPath);
         String ovaDownloadPathTemplate = StrFormatter.format("{}/${title}", ovaDownloadPath);
-        String completedPathTemplate = StrFormatter.format("{}/${title}/Season ${season}", completedPath);
 
         String password = SecureUtil.md5("admin");
 
@@ -99,11 +95,9 @@ public class ConfigUtil {
                 tmdb.org
                 themoviedb.org
                 anilist.co
-                wushuo.top
                 bgm.tv
                 raw.githubusercontent.com
                 github.com
-                telegram.org
                 """;
 
         return new Config().setRssSleepMinutes(30)
@@ -166,12 +160,6 @@ public class ConfigUtil {
                 .setIpWhitelistStr("")
                 .setShowPlaylist(true)
                 .setOmit(true)
-                .setBgmToken("")
-                .setBgmTokenType(BgmTokenTypeEnum.INPUT)
-                .setBgmAppID("")
-                .setBgmAppSecret("")
-                .setBgmRefreshToken("")
-                .setBgmRedirectUri("")
                 .setApiKey("")
                 .setWeekShow(true)
                 .setScoreShow(true)
@@ -180,52 +168,31 @@ public class ConfigUtil {
                 .setRenameTemplate("[${subgroup}] ${title} S${seasonFormat}E${episodeFormat}")
                 .setRenameDelYear(false)
                 .setRenameDelTmdbId(false)
-                .setPriorityKeywordsEnable(false)
-                .setPriorityKeywords(new ArrayList<>())
                 .setVerifyLoginIp(false)
                 .setAutoTrackersUpdate(false)
                 .setTrackersUpdateUrls("https://cf.trackerslist.com/best.txt")
-                .setAutoUpdate(false)
                 .setVersion("")
                 .setBgmImage("large")
-                .setCustomCss("")
-                .setCustomJs("")
                 .setCustomEpisode(false)
                 .setCustomEpisodeStr(RenameUtil.REG_STR)
                 .setCustomEpisodeGroupIndex(2)
-                .setProvider("115 Cloud")
                 .setUpload(true)
                 .setUpLimit(0L)
                 .setDlLimit(0L)
-                .setExpirationTime(0L)
-                .setOutTradeNo("")
-                .setTryOut(false)
-                .setVerifyExpirationTime(false)
                 .setProcrastinating(false)
                 .setProcrastinatingDay(14)
-                .setGithub("None")
-                .setGithubToken("")
-                .setCustomGithub(false)
-                .setCustomGithubUrl("")
-                .setAlistRefresh(false)
-                .setAlistRefreshDelayed(0L)
                 .setUpdateTotalEpisodeNumber(false)
                 .setForceUpdateTotalEpisodeNumber(false)
-                .setAlistDownloadTimeout(60)
-                .setAlistDownloadRetryNumber(5L)
                 .setConfigBackup(false)
                 .setConfigBackupDay(7)
                 .setShowLastDownloadTime(false)
-                .setCompleted(false)
-                .setCompletedPathTemplate(completedPathTemplate)
                 .setNotificationTemplate(notificationTemplate)
-                .setNotificationConfigList(new ArrayList<>())
+                .setMessageSettings(new ArrayList<>())
+                .setUploadSettings(new ArrayList<>())
                 .setApiKey(apiKey)
                 .setCopyMasterToStandby(false)
                 .setSortType(SortTypeEnum.SCORE)
-                .setTmdbIdPlexMode(false)
                 .setProxyList(proxyList)
-                .setScrape(false)
                 .setReplace(false)
                 .setMaxFileNameLength(0)
                 .setLimitLoginAttempts(true)
@@ -255,7 +222,7 @@ public class ConfigUtil {
 
         OsInfo osInfo = SystemUtil.getOsInfo();
 
-        if (osInfo.isWindows() || osInfo.isMac()) {
+        if (osInfo.isMac()) {
             file = new File(FileUtil.getUserHomePath() + "/ani-rss");
         }
 
@@ -378,15 +345,7 @@ public class ConfigUtil {
         formatUrl(config);
 
         String messageTemplate = config.getNotificationTemplate();
-        config.setNotificationTemplate(messageTemplate.trim());
-
-        NotificationConfig newNotificationConfig = NotificationConfig.createNotificationConfig();
-
-        List<NotificationConfig> notificationConfigList = config.getNotificationConfigList();
-        if (Objects.isNull(notificationConfigList)) {
-            notificationConfigList = new ArrayList<>();
-            config.setNotificationConfigList(notificationConfigList);
-        }
+        if (messageTemplate != null) config.setNotificationTemplate(messageTemplate.trim());
 
         List<RssDownloadRuleTemplate> rssDownloadRuleTemplates = config.getRssDownloadRuleTemplates();
         if (Objects.isNull(rssDownloadRuleTemplates)) {
@@ -399,10 +358,6 @@ public class ConfigUtil {
                 .setIgnoreNullValue(true)
                 // 禁止覆盖模式 仅补全null值
                 .setOverride(false);
-
-        for (NotificationConfig notificationConfig : notificationConfigList) {
-            BeanUtil.copyProperties(newNotificationConfig, notificationConfig, copyOptions);
-        }
 
         RssDownloadRuleTemplate newTemplate = new RssDownloadRuleTemplate()
                 .setName("")
@@ -424,8 +379,7 @@ public class ConfigUtil {
         List<Func1<Config, String>> func1List = List.of(
                 Config::getDownloadToolHost,
                 Config::getMikanHost,
-                Config::getTmdbApi,
-                Config::getCustomGithubUrl
+                Config::getTmdbApi
         );
 
         DynaBean dynaBean = DynaBean.create(config);
@@ -446,8 +400,7 @@ public class ConfigUtil {
     public static void formatPath(Config config) {
         List<Func1<Config, String>> func1List = List.of(
                 Config::getDownloadPathTemplate,
-                Config::getOvaDownloadPathTemplate,
-                Config::getCompletedPathTemplate
+                Config::getOvaDownloadPathTemplate
         );
 
         DynaBean dynaBean = DynaBean.create(config);

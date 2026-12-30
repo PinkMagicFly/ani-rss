@@ -2,7 +2,6 @@ package ani.rss.service;
 
 import ani.rss.commons.GsonStatic;
 import ani.rss.entity.*;
-import ani.rss.enums.NotificationTypeEnum;
 import ani.rss.notification.ServerChanNotification;
 import ani.rss.state.DeliveryJournal;
 import ani.rss.state.DeliveryJournal.*;
@@ -77,7 +76,7 @@ public final class DeliveryWorker {
 
     private void copy(Job job, Ani ani) throws SQLException {
         Tracking t = GsonStatic.GSON.fromJson(job.evidence(), Tracking.class);
-        NotificationConfig c = DownloadCompletion.enabled(NotificationTypeEnum.OPEN_LIST_UPLOAD);
+        var c = DownloadCompletion.uploadConfig();
         boolean poll = job.external() != null;
         long now = clock.millis();
         if (poll && now - t.advancedAt() >= 3_600_000) {

@@ -13,7 +13,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -29,12 +28,11 @@ public class BgmTask implements BaseTask {
 
     @Override
     public void accept(AtomicBoolean loop) {
-        try {
-            BgmUtil.refreshToken();
-        } catch (Exception e) {
-            log.error(e.getMessage(), e);
-        }
+        refresh(loop);
+        ThreadUtil.sleep(12, TimeUnit.HOURS);
+    }
 
+    void refresh(AtomicBoolean loop) {
         List<Ani> aniList = AniUtil.ANI_LIST;
         for (Ani ani : aniList) {
             if (!loop.get()) {
@@ -44,32 +42,18 @@ public class BgmTask implements BaseTask {
             if (!enable) {
                 continue;
             }
-            BgmInfo bgmInfo;
             try {
-                bgmInfo = BgmUtil.getBgmInfo(ani);
-            } catch (Exception e) {
-                log.error(e.getMessage(), e);
-                continue;
+                BgmInfo info = BgmUtil.getBgmInfo(ani);
+                Double score = BgmUtil.score(info);
+                if (score != null) ani.setScore(score);
+                Config config = ConfigUtil.CONFIG;
+                if (Boolean.TRUE.equals(config.getUpdateTotalEpisodeNumber())) {
+                    aniService.updateTotalEpisodeNumber(ani, info, config.getForceUpdateTotalEpisodeNumber());
+                }
+            } catch (RuntimeException failure) {
+                log.warn("{} Bangumi 资料更新失败，保留原值，请手动核对", ani.getTitle());
             }
-
-            double score = Optional.ofNullable(bgmInfo.getRating())
-                    .map(BgmInfo.Rating::getScore)
-                    .orElse(0.0);
-            ani.setScore(score);
-
-            Config config = ConfigUtil.CONFIG;
-            Boolean updateTotalEpisodeNumber = config.getUpdateTotalEpisodeNumber();
-            Boolean forceUpdateTotalEpisodeNumber = config.getForceUpdateTotalEpisodeNumber();
-
-            if (!updateTotalEpisodeNumber) {
-                // 未开启更新总集数
-                continue;
-            }
-
-            aniService.updateTotalEpisodeNumber(ani, bgmInfo, forceUpdateTotalEpisodeNumber);
         }
         AniUtil.sync();
-
-        ThreadUtil.sleep(12, TimeUnit.HOURS);
     }
 }

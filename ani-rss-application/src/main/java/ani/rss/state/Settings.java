@@ -4,7 +4,8 @@ import ani.rss.commons.GsonStatic;
 import ani.rss.entity.Ani;
 import ani.rss.entity.Config;
 import ani.rss.entity.NotificationConfig;
-import ani.rss.enums.NotificationTypeEnum;
+import ani.rss.entity.UploadConfig;
+import ani.rss.enums.ServerChanTypeEnum;
 import ani.rss.util.other.AniUtil;
 import ani.rss.util.other.ConfigUtil;
 import cn.hutool.core.bean.BeanUtil;
@@ -19,13 +20,13 @@ import java.util.*;
 
 import static ani.rss.commons.GsonStatic.GSON;
 
-/** Versioned disk representation. The old API list is a projection for existing clients. */
+/** Versioned disk representation. Dispatch legacy rows before decoding either typed list. */
 public final class Settings {
     static final int VERSION = 1;
     static final String CONFIG = ConfigUtil.FILE_NAME;
     static final String ANI = AniUtil.FILE_NAME;
     private static final Gson STRICT = GSON.newBuilder().setStrictness(Strictness.STRICT).create();
-    private static final List<String> REMOVED = List.of("bgmToken", "bgmAppID", "bgmAppSecret", "bgmRefreshToken", "bgmRedirectUri");
+    private static final List<String> REMOVED = List.of("bgmToken", "bgmTokenType", "bgmAppID", "bgmAppSecret", "bgmRefreshToken", "bgmRedirectUri");
 
     public record Batch(Config config, List<Ani> subscriptions, Set<String> retired, boolean legacy) {
         Set<String> ids() {
@@ -85,18 +86,8 @@ public final class Settings {
             list = wrapper.getAsJsonArray("subscriptions");
             for (JsonElement old : wrapper.getAsJsonArray("retiredIds")) retired.add(old.getAsString());
             if (json.has("notificationConfigList")) throw new IOException("重复通知配置");
-            JsonArray channels = new JsonArray();
-            for (String key : List.of("uploadSettings", "messageSettings")) {
-                for (JsonElement entry : json.getAsJsonArray(key)) {
-                    String type = entry.getAsJsonObject().get("notificationType").getAsString();
-                    if (!type.equals(key.equals("uploadSettings") ? "OPEN_LIST_UPLOAD" : "SERVER_CHAN")) {
-                        throw new IOException("通知配置类型不匹配");
-                    }
-                    channels.add(entry);
-                }
-            }
-            json.add("notificationConfigList", channels);
         }
+        splitChannels(json, legacy, report);
         if (REMOVED.stream().anyMatch(json::has)) report.add("移除 Bangumi 账户字段");
         REMOVED.forEach(json::remove);
         Config config = ConfigUtil.defaults();
@@ -107,11 +98,19 @@ public final class Settings {
         }
         if (!json.has("downloadToolType") || json.get("downloadToolType").isJsonNull()
                 || !"qBittorrent".equals(config.getDownloadToolType())) {
+            config.setDownloadToolType("");
             report.add("downloadToolType 需配置 qBittorrent，暂停自动投递");
-            if (!json.has("downloadToolType") || json.get("downloadToolType").isJsonNull()) config.setDownloadToolType("");
         }
-        if (!json.has("upload")) report.add("缺少全局 upload");
+        if (!json.has("upload") || json.get("upload").isJsonNull()) {
+            config.setUpload(false);
+            report.add("缺少全局 upload，保持关闭");
+        }
         channels(config, report);
+        if (legacy) {
+            config.getUploadSettings().stream().filter(n -> !n.getEnable()).forEach(n -> n.setOpenListUploadApiKey(null));
+            config.getMessageSettings().stream().filter(n -> !n.getEnable())
+                    .forEach(n -> n.setServerChanSendKey(null).setServerChan3ApiUrl(null));
+        }
         ConfigUtil.format(config);
         List<Ani> subscriptions = parseSubscriptions(list, config, legacy, report);
         Batch result = new Batch(config, subscriptions, retired, legacy);
@@ -129,8 +128,15 @@ public final class Settings {
                     || ani.getStandbyRssList().stream().anyMatch(rss -> rss.getSourceId() == null))) {
                 throw new IllegalArgumentException("订阅身份、开关或规则不完整");
             }
-            if (ani.getUpload() == null) report.add("订阅缺少 upload，沿用全局设置");
-            if (ani.getMessage() == null) report.add("订阅缺少 message，沿用旧默认值");
+            if (legacy && element.getAsJsonObject().has("enable") && ani.getEnable() == null) {
+                ani.setEnable(false);
+                report.add("订阅 enable 为空，保持停用");
+            }
+            if (ani.getUpload() == null || ani.getMessage() == null) {
+                report.add("订阅缺少 upload 或 message，缺失项保持关闭");
+                if (ani.getUpload() == null) ani.setUpload(false);
+                if (ani.getMessage() == null) ani.setMessage(false);
+            }
             if (ani.getReleaseDate() == null && ani.getYear() != null && ani.getMonth() != null && ani.getDate() != null) {
                 try {
                     ani.setReleaseDate(DateUtil.parse(ani.getYear() + "-" + ani.getMonth() + "-" + ani.getDate(), "yyyy-M-d"));
@@ -147,53 +153,79 @@ public final class Settings {
         return result;
     }
 
-    public static void channels(Config config, Collection<String> report) {
-        List<NotificationConfig> keep = new ArrayList<>();
-        Set<NotificationTypeEnum> enabled = new HashSet<>();
-        for (NotificationConfig n : config.getNotificationConfigList()) {
-            var type = n.getNotificationType();
-            if (type != NotificationTypeEnum.OPEN_LIST_UPLOAD && type != NotificationTypeEnum.SERVER_CHAN) {
-                report.add("移除废弃 notificationConfigList 渠道");
+    private static void splitChannels(JsonObject json, boolean legacy, Collection<String> report) {
+        JsonArray uploads = new JsonArray(), messages = new JsonArray();
+        for (String key : legacy ? List.of("notificationConfigList") : List.of("uploadSettings", "messageSettings")) {
+            JsonElement rows = json.remove(key);
+            if (rows == null || rows.isJsonNull()) {
+                report.add(key + " 为空，保持停用");
                 continue;
             }
-            if (n.getEnable() == null) {
-                n.setEnable(false);
-                report.add("通知缺少 enable，保持停用");
+            for (JsonElement row : rows.getAsJsonArray()) {
+                JsonElement tag = row.isJsonObject() ? row.getAsJsonObject().get("notificationType") : null;
+                String type = tag != null && tag.isJsonPrimitive() ? tag.getAsString() : "";
+                if ("OPEN_LIST_UPLOAD".equals(type) && !key.equals("messageSettings")) uploads.add(row);
+                else if ("SERVER_CHAN".equals(type) && !key.equals("uploadSettings")) messages.add(row);
+                else report.add("移除废弃或不匹配的通知渠道");
             }
-            if (n.getEnable() && !enabled.add(type)) throw new IllegalArgumentException(type + " 有多条启用配置，请先解决冲突");
-            if (type == NotificationTypeEnum.OPEN_LIST_UPLOAD && (n.getOpenListUploadHost() == null
-                    || n.getOpenListUploadPath() == null || n.getOpenListUploadApiKey() == null)) {
-                report.add("OpenList 缺少连接或目标字段，请核对");
-            }
-            if (type == NotificationTypeEnum.SERVER_CHAN && n.getServerChanSendKey() == null) {
-                report.add("Server酱缺少 serverChanSendKey，请核对");
-            }
-            if (n.getStatusList() == null || n.getStatusList().stream().anyMatch(Objects::isNull)) {
-                report.add("通知 statusList 缺失或包含未知事件");
-                if (n.getStatusList() != null) n.setStatusList(n.getStatusList().stream().filter(Objects::nonNull).toList());
-            }
-            keep.add(n);
         }
-        if (!enabled.contains(NotificationTypeEnum.OPEN_LIST_UPLOAD)) report.add("无启用的 OpenList 上传配置");
-        if (!enabled.contains(NotificationTypeEnum.SERVER_CHAN)) report.add("无启用的 Server酱配置");
-        config.setNotificationConfigList(keep);
+        json.add("uploadSettings", uploads);
+        json.add("messageSettings", messages);
+    }
+
+    private static boolean blank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    public static void channels(Config config, Collection<String> report) {
+        if (!"qBittorrent".equals(config.getDownloadToolType())) {
+            config.setDownloadToolType("").setDownloadToolHost("").setDownloadToolUsername("").setDownloadToolPassword("");
+        }
+        int uploads = 0, messages = 0;
+        if (config.getUploadSettings().stream().filter(n -> Boolean.TRUE.equals(n.getEnable())).count() > 1)
+            throw new IllegalArgumentException("OPEN_LIST_UPLOAD 有多条启用配置，请先解决冲突");
+        if (config.getMessageSettings().stream().filter(n -> Boolean.TRUE.equals(n.getEnable())).count() > 1)
+            throw new IllegalArgumentException("SERVER_CHAN 有多条启用配置，请先解决冲突");
+        for (UploadConfig n : config.getUploadSettings()) {
+            if (n.getEnable() == null) n.setEnable(false);
+            if (n.getOpenListUploadNoOverwriteConfirmed() == null) n.setOpenListUploadNoOverwriteConfirmed(false);
+            if (blank(n.getOpenListUploadHost()) || blank(n.getOpenListUploadPath()) || blank(n.getOpenListUploadApiKey())
+                    || blank(n.getOpenListUploadLocalPathPrefix()) || blank(n.getOpenListUploadLocalOpenListPathPrefix())) {
+                report.add("OpenList 缺少连接、映射或目标字段，保持停用");
+                n.setEnable(false);
+            }
+            if (n.getEnable()) uploads++;
+        }
+        for (NotificationConfig n : config.getMessageSettings()) {
+            if (n.getEnable() == null) n.setEnable(false);
+            if (n.getStatusList() == null || n.getStatusList().stream().anyMatch(Objects::isNull))
+                report.add("通知 statusList 缺失或包含未知事件");
+            if (n.getStatusList() == null) n.setStatusList(List.of());
+            n.setStatusList(n.getStatusList().stream().filter(Objects::nonNull).distinct().toList());
+            if (n.getNotificationTemplate() == null) n.setNotificationTemplate("${notification}");
+            if (n.getServerChanType() != ServerChanTypeEnum.SERVER_CHAN) n.setServerChanSendKey(null);
+            if (n.getServerChanType() != ServerChanTypeEnum.SERVER_CHAN_3) n.setServerChan3ApiUrl(null);
+            if (n.getServerChanType() == null || n.getStatusList().isEmpty()
+                    || (n.getServerChanType() == ServerChanTypeEnum.SERVER_CHAN_3
+                    ? blank(n.getServerChan3ApiUrl()) : blank(n.getServerChanSendKey()))) {
+                report.add("Server酱缺少类型、密钥或事件，保持停用");
+                n.setEnable(false);
+            }
+            if (n.getEnable()) messages++;
+        }
+        if (uploads == 0) report.add("无启用的 OpenList 上传配置");
+        if (messages == 0) report.add("无启用的 Server酱配置");
     }
 
     static String configJson(Config config) {
         JsonObject json = GSON.toJsonTree(config).getAsJsonObject();
-        REMOVED.forEach(json::remove);
-        json.remove("notificationConfigList");
-        JsonArray upload = new JsonArray(), messages = new JsonArray();
-        for (NotificationConfig n : config.getNotificationConfigList()) {
-            boolean isUpload = n.getNotificationType() == NotificationTypeEnum.OPEN_LIST_UPLOAD;
-            if (!isUpload && n.getNotificationType() != NotificationTypeEnum.SERVER_CHAN) continue;
-            JsonObject entry = GSON.toJsonTree(n).getAsJsonObject();
-            entry.keySet().removeIf(k -> !k.startsWith(isUpload ? "openListUpload" : "serverChan")
-                    && !Set.of("notificationType","enable","retry","comment","sort","statusList","notificationTemplate").contains(k));
-            (isUpload ? upload : messages).add(entry);
+        // Keep schemaVersion=1 readable by the earlier split-list reader.
+        for (String key : List.of("uploadSettings", "messageSettings")) {
+            for (JsonElement entry : json.getAsJsonArray(key)) {
+                entry.getAsJsonObject().addProperty("notificationType",
+                        key.equals("uploadSettings") ? "OPEN_LIST_UPLOAD" : "SERVER_CHAN");
+            }
         }
-        json.add("uploadSettings", upload);
-        json.add("messageSettings", messages);
         return GsonStatic.toJson(json);
     }
 

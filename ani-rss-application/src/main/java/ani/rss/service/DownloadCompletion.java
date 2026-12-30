@@ -27,14 +27,14 @@ public final class DownloadCompletion {
         this.journal = journal;
     }
 
-    public static NotificationConfig enabled(NotificationTypeEnum type) {
-        return CONFIG.getNotificationConfigList().stream()
-                .filter(c -> c.getNotificationType() == type && Boolean.TRUE.equals(c.getEnable()))
+    public static UploadConfig uploadConfig() {
+        return CONFIG.getUploadSettings().stream().filter(c -> Boolean.TRUE.equals(c.getEnable()))
                 .findFirst().orElse(null);
     }
 
     public static NotificationConfig selected(Ani ani, NotificationStatusEnum event) {
-        NotificationConfig c = enabled(NotificationTypeEnum.SERVER_CHAN);
+        NotificationConfig c = CONFIG.getMessageSettings().stream().filter(n -> Boolean.TRUE.equals(n.getEnable()))
+                .findFirst().orElse(null);
         return Boolean.TRUE.equals(ani.getMessage()) && c != null && c.getStatusList() != null
                 && c.getStatusList().contains(event) ? c : null;
     }
@@ -57,7 +57,7 @@ public final class DownloadCompletion {
         String prefix = info.getTags().contains(TorrentsTags.BACK_RSS.getValue()) ? "(备用RSS) " : "";
         Message event = message(ani, NotificationStatusEnum.DOWNLOAD_END, prefix + info.getName() + " 下载完成");
         List<Media> files;
-        String hold = Boolean.TRUE.equals(ani.getUpload()) && enabled(NotificationTypeEnum.OPEN_LIST_UPLOAD) == null
+        String hold = Boolean.TRUE.equals(ani.getUpload()) && uploadConfig() == null
                 ? "未启用 OpenList，保留本地" : null;
         try {
             files = plan(ani, info, d, selected);
@@ -71,7 +71,7 @@ public final class DownloadCompletion {
 
     private List<Media> plan(Ani ani, TorrentsInfo info, Download d, List<qBittorrent.FileEntity> selected) throws IOException {
         Path base = absolute(d.directory());
-        NotificationConfig upload = Boolean.TRUE.equals(ani.getUpload()) ? enabled(NotificationTypeEnum.OPEN_LIST_UPLOAD) : null;
+        UploadConfig upload = Boolean.TRUE.equals(ani.getUpload()) ? uploadConfig() : null;
         Path target = upload == null ? null : destination(ani, upload);
         Set<String> stems = new HashSet<>();
         for (var f : selected) {
@@ -119,7 +119,7 @@ public final class DownloadCompletion {
     }
 
     int backfill(Ani ani, ani.rss.state.EpisodeSnapshot.Attempt attempt) throws SQLException {
-        var c = enabled(NotificationTypeEnum.OPEN_LIST_UPLOAD);
+        var c = uploadConfig();
         if (!Boolean.TRUE.equals(ani.getUpload()) || c == null || !attempt.downloaded()
                 || attempt.files().stream().noneMatch(f -> "VIDEO".equals(f.role()))) return 0;
         List<Media> files = new ArrayList<>();
@@ -141,7 +141,7 @@ public final class DownloadCompletion {
         return journal.backfill(attempt, files);
     }
 
-    private Path destination(Ani ani, NotificationConfig config) {
+    private Path destination(Ani ani, UploadConfig config) {
         String template = ani.getCustomUploadEnable() ? ani.getCustomUploadPathTarget()
                 : ani.getOva() ? config.getOpenListUploadOvaPath() : config.getOpenListUploadPath();
         absolute(template);
@@ -160,7 +160,7 @@ public final class DownloadCompletion {
         return path;
     }
 
-    public static Path map(NotificationConfig c, Path source) {
+    public static Path map(UploadConfig c, Path source) {
         Path root = absolute(StrUtil.blankToDefault(c.getOpenListUploadLocalPathPrefix(), "/downloads"));
         Path mount = absolute(StrUtil.blankToDefault(c.getOpenListUploadLocalOpenListPathPrefix(), "/local"));
         if (!source.startsWith(root) || source.equals(root) || !source.normalize().equals(source))

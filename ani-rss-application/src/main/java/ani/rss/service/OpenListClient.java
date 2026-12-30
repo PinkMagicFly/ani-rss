@@ -1,7 +1,7 @@
 package ani.rss.service;
 
 import ani.rss.commons.GsonStatic;
-import ani.rss.entity.NotificationConfig;
+import ani.rss.entity.UploadConfig;
 import com.google.gson.*;
 
 import java.io.IOException;
@@ -25,14 +25,14 @@ public final class OpenListClient {
     private final String key;
     private final int timeout;
 
-    public OpenListClient(NotificationConfig config, int timeout) {
+    public OpenListClient(UploadConfig config, int timeout) {
         origin = origin(config);
         key = config.getOpenListUploadApiKey();
         this.timeout = timeout;
         if (key == null || key.isBlank()) throw new IllegalArgumentException("OpenList 未设置密钥");
     }
 
-    public static String origin(NotificationConfig config) {
+    public static String origin(UploadConfig config) {
         String host = config.getOpenListUploadHost();
         if (host == null || !host.matches("https?://(127\\.0\\.0\\.1|localhost|\\[::1])(:[0-9]{1,5})?/?"))
             throw new IllegalArgumentException("OpenList 仅支持本机回环地址");

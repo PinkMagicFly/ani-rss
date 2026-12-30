@@ -3,9 +3,9 @@ package ani.rss.util.other;
 import ani.rss.state.LocalFiles;
 import ani.rss.state.DownloadJournal;
 import ani.rss.state.TorrentIdentity;
-import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.FileUtils;
 import ani.rss.commons.PinyinUtils;
+import ani.rss.download.qBittorrent;
 import ani.rss.download.BaseDownload;
 import ani.rss.entity.Ani;
 import ani.rss.entity.Config;
@@ -18,7 +18,6 @@ import ani.rss.util.basic.HttpReq;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.thread.ThreadUtil;
-import cn.hutool.core.util.ClassUtil;
 import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.extra.spring.SpringUtil;
@@ -447,7 +446,7 @@ public class TorrentUtil {
             return;
         }
 
-        DOWNLOAD = SpringUtil.getBean(ClassUtil.loadClass("ani.rss.download." + download));
+        DOWNLOAD = SpringUtil.getBean(qBittorrent.class);
         log.info("下载工具 {}", download);
     }
 

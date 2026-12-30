@@ -100,6 +100,8 @@ final class Archive {
                 }
             }
             Settings.Batch batch = Settings.load(temp, new LinkedHashSet<>());
+            Files.writeString(temp.resolve(CONFIG), configJson(batch.config()));
+            Files.writeString(temp.resolve(ANI), aniJson(batch.config().getBatchId(), batch.subscriptions(), batch.retired()));
             new StateStore(temp).validate(batch.config().getBatchId(), batch.ids());
             Map<String,String> hashes = new TreeMap<>();
             try (ZipOutputStream zip = new ZipOutputStream(output)) {

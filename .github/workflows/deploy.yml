@@ -36,8 +36,6 @@ jobs:
           files: |
             ./ani-rss-application/target/ani-rss.jar
             ./ani-rss-application/target/ani-rss.jar.md5
-            ./ani-rss-application/target/ani-rss.exe
-            ./ani-rss-application/target/ani-rss.exe.md5
             ./info.json
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
