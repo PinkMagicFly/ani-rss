@@ -52,6 +52,7 @@ public final class DownloadJournal {
             if (!"qBittorrent".equals(ConfigUtil.CONFIG.getDownloadToolType())) return Reason.DISABLED;
             Ani current = AniUtil.ANI_LIST.stream().filter(a -> a.getId().equals(snapshot.getId())).findFirst().orElse(null);
             if (current == null || stale(current, snapshot, item)) return Reason.STALE;
+            if (!Boolean.TRUE.equals(current.getEnable())) return Reason.DISABLED;
             return reason(current, item);
         }
     }

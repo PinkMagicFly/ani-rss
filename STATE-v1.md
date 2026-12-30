@@ -88,7 +88,7 @@
 
 10 展示 INTENT 和 UNKNOWN 为「提交待确认」，ACCEPTED 为「已提交」。未知结果占位防重，后续 RSS 检查按 qB hash 与目标路径核对。明确拒绝记录为 CANCELLED，不推进进度。只有确认接单后才写 TV 集标记，缓存和标记都不能当作上传成功。禁令操作不撤回 qB 任务，也不删文件。
 
-回归入口为 `./docker/test-baseline.sh` 和 UI 目录的 `node --experimental-vm-modules test/preview.test.js`。模拟 qB 在领取后、响应核对前分别等待。断言先禁用时 ADD 为 0，先发出时显示待确认或已提交且未删除。覆盖旧表单、草稿、部分冲突、重载、清缓存、拒绝和未知结果。07、08 的独立调度和补集功能留到对应任务包。
+回归入口为 `./docker/test-baseline.sh` 和 UI 目录的 `node --experimental-vm-modules test/preview.test.js`。模拟 qB 在领取后、响应核对前分别等待。断言先禁用时 ADD 为 0，先发出时显示待确认或已提交且未删除。覆盖旧表单、草稿、部分冲突、重载、清缓存、拒绝和未知结果。07 的调度已接入上述入口，08 将复用同一投递检查。
 
 ## 05 上传与消息独立投递
 
@@ -157,6 +157,22 @@ curl -fsS -X POST -H "Authorization: $TOKEN" "$BASE/api/recoveryMode"
 - 最后一份必需文件首次成功后至少保留两小时。20:00 正片成功、20:12 字幕成功，21:30 重复回执不会改变 22:12 的下限。旧配置超过两小时的延时继续生效。每五分钟检查一次，暂时无法核对时记录原因和下次时间。
 - 仅处理登记文件，要求上传渠道、订阅上传和自动删除均开启。复核当前下载根目录、上传映射范围、相对路径、角色、文件标识、修改时间、大小和新登记的创建时间。通过安全目录句柄逐级禁止跟随符号链接。文件系统不支持时保留。删除前复核未过滤的 qB 清单，包括其他标签、暂停任务和同路径引用。任何占用、回执异常或无法核对均保留。清理不会向 OpenList 或 115 发请求。
 - 已写删除意图后中断，重启发现原文件不存在则记为已清理，身份变化转人工，原文件仍在则重新检查全部条件。保留成功状态、种子、标记与未登记文件。目录句柄保护父目录，普通文件系统无法原子地将最终文件身份比较和删除合并，下载目录应限制其他写入者。
+
+## 07 RSS 调度与失败重试
+
+`ani.v2.json` 在每条订阅的 `rssChecks` 下以稳定的 `sourceId` 为键保存检查记录。备源重排不改变键，删除来源时移除对应记录。普通编辑保留服务端记录。旧订阅首次读取时沿用 `lastRssCheckTime` 和 `lastRssScheduleTriggerTime`，产生分源记录后只用分源记录判断是否到期。所有时间均为 Unix 毫秒，0 表示没有对应时间。
+
+| 字段 | 含义 |
+| --- | --- |
+| `lastAttempt`、`lastSuccess` | 该来源发起请求、最近一次成功解析的时间。空频道和全部过滤都算成功 |
+| `completedSlot`、`pendingSlot` | 已成功处理的计划时间、失败后待处理的计划时间。跨午夜或重启后合并到最近一个到期时段 |
+| `failures`、`nextRetryAt`、`error` | 连续失败次数、最早自动重试时间、HTTP 状态或错误类别。成功后清零并移除错误 |
+
+- 新配置默认间隔 30 分钟，现有 `rssSleepMinutes` 保持原值。按 Asia/Shanghai 计算周计划，星期日为 1、星期一为 2。到期的计划、间隔、重试和手动请求可合并。手动刷新可提前检查，未到期的计划仍保留。自动重试依次等待 1、5、15 分钟并分别增加 0 至 5 秒随机延迟，此后按全局间隔重试。
+- 新增、手动和自动检查共用订阅执行锁。排队时记录各来源状态，轮到执行时跳过等待期间已检查过的来源，有新到期时段时重新判断。停订清除待重试时间和待处理时段，提交前再核对启用状态。预览仍走独立只读入口。
+- [DownloadService](ani-rss-application/src/main/java/ani/rss/service/DownloadService.java) 的 `DownloadAniResult.sources()` 保留主源和活动备源各自的触发原因、别名、结果及检查记录。`SUCCESS`、`EMPTY`、`FILTERED` 均推进成功时间，`ERROR` 只记录状态码或错误分类。整轮返回 `SUCCESS`、`PARTIAL`、`FAILED` 或 `SKIPPED`。08 可通过 `candidates()` 复用本轮候选，按来源顺序保留同集备选。
+- 投递沿用 04 的禁令与领取检查，同一轮按逻辑集号和种子分别防重。`addedCount` 只统计确认接单的下载，`notAddedCount` 和 `deliveryError` 单独报告投递问题。拒绝和待确认的详细状态仍查下载任务库，不触发 RSS 快速重试。qB 投递阶段串行执行以维持全局并发限制。
+- [时钟测试](ani-rss-application/src/test/java/ani/rss/task/RssTaskTests.java) 覆盖周日、周一、跨午夜、退避和休眠。[模拟服务测试](ani-rss-application/src/test/java/ani/rss/baseline/LegacyBaselineTests.java) 覆盖 23:31 至 23:38 的逐源请求、全源失败后重载、预览、并发、停订和 qB 添加次数。
 
 ## 快照和故障恢复
 

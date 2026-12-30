@@ -16,13 +16,16 @@ import cn.hutool.core.date.DatePattern;
 import cn.hutool.core.date.DateTime;
 import cn.hutool.core.date.DateUnit;
 import cn.hutool.core.date.DateUtil;
-import cn.hutool.core.lang.Assert;
 import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.util.*;
 import lombok.extern.slf4j.Slf4j;
 import org.w3c.dom.*;
+import org.xml.sax.InputSource;
+import org.xml.sax.helpers.DefaultHandler;
 
+import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.File;
+import java.io.StringReader;
 import java.util.*;
 import java.sql.SQLException;
 import java.util.function.Function;
@@ -31,7 +34,17 @@ import java.util.function.Function;
 @Slf4j
 public class ItemsUtil {
 
-    public record Feed(List<Item> items, int rawCount) {}
+    public record Feed(List<Item> items, int rawCount) {
+        public String status() {
+            return !items.isEmpty() ? "SUCCESS" : rawCount == 0 ? "EMPTY" : "FILTERED";
+        }
+    }
+
+    public static final class FeedFailure extends IllegalStateException {
+        private FeedFailure(String reason) {
+            super(reason);
+        }
+    }
 
     public static List<Item> getItems(Ani ani) {
         return getItems(ani, false).items();
@@ -55,17 +68,47 @@ public class ItemsUtil {
     }
 
     private static Feed fetch(Ani ani, String url, String label, boolean master, boolean preview) {
-        String xml = HttpReq.get(url)
-                .timeout(ConfigUtil.CONFIG.getRssTimeout() * 1000)
-                .thenFunction(res -> {
-                    if (preview && !res.isOk()) throw new IllegalStateException("HTTP " + res.getStatus());
-                    HttpReq.assertStatus(res);
-                    return res.body();
-                });
+        String xml;
+        try {
+            xml = HttpReq.get(url)
+                    .timeout(ConfigUtil.CONFIG.getRssTimeout() * 1000)
+                    .thenFunction(res -> {
+                        if (!res.isOk()) throw new FeedFailure("HTTP " + res.getStatus());
+                        return res.body();
+                    });
+        } catch (FeedFailure e) {
+            throw e;
+        } catch (RuntimeException e) {
+            for (Throwable cause = e; cause != null; cause = cause.getCause())
+                if (cause instanceof java.net.SocketTimeoutException) throw new FeedFailure("TIMEOUT");
+            throw new FeedFailure("NETWORK");
+        }
         Item prototype = new Item().setSubgroup(StrUtil.blankToDefault(label, "未知字幕组")).setMaster(master);
-        Feed feed = parse(ani, xml, prototype, preview);
-        feed.items().sort(Comparator.comparingDouble(Item::getEpisode));
-        return feed;
+        try {
+            Feed feed = parse(ani, xml, prototype, preview);
+            feed.items().sort(Comparator.comparingDouble(Item::getEpisode));
+            return feed;
+        } catch (RuntimeException e) {
+            throw new FeedFailure("PARSE");
+        }
+    }
+
+    private static Element channel(String xml) {
+        try {
+            var factory = DocumentBuilderFactory.newInstance();
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            var parser = factory.newDocumentBuilder();
+            // Suppress SAX's default stderr output, which can quote the response.
+            parser.setErrorHandler(new DefaultHandler());
+            Element root = parser.parse(new InputSource(new StringReader(xml.replaceFirst("^\\uFEFF", "").stripLeading()))).getDocumentElement();
+            if ("rss".equals(root.getNodeName())) {
+                Element channel = XmlUtil.getElement(root, "channel");
+                if (channel != null && channel.getParentNode() == root) return channel;
+            }
+        } catch (Exception ignored) {
+            // Do not expose the XML or subscription URL to callers.
+        }
+        throw new FeedFailure("PARSE");
     }
 
     public static List<Item> getItems(Ani ani, String xml, Item newItem) {
@@ -79,13 +122,7 @@ public class ItemsUtil {
 
         List<Item> items = new ArrayList<>();
 
-        Assert.notBlank(xml, "xml is blank");
-        boolean isXml = StrUtil.startWith(xml, '<');
-        Assert.isTrue(isXml, "xml error");
-
-        Document document = XmlUtil.readXML(xml);
-        Node channel = document.getElementsByTagName("channel").item(0);
-        NodeList childNodes = channel.getChildNodes();
+        NodeList childNodes = channel(xml).getChildNodes();
         Config config = ConfigUtil.CONFIG;
         List<String> globalExcludeList = config.getExclude();
         Boolean globalExclude = ani.getGlobalExclude();
@@ -245,8 +282,7 @@ public class ItemsUtil {
                     try {
                         return RenameUtil.rename(ani, item, preview);
                     } catch (Exception e) {
-                        log.error("解析rss视频集次出现问题");
-                        log.error(e.getMessage(), e);
+                        log.warn("RSS 集次解析失败 {}", e.getClass().getSimpleName());
                     }
                     return false;
                 }).toList();

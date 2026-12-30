@@ -106,7 +106,7 @@ public class ConfigUtil {
                 telegram.org
                 """;
 
-        return new Config().setRssSleepMinutes(15)
+        return new Config().setRssSleepMinutes(30)
                 .setMikanHost("https://mikanani.me")
                 .setTmdbApi("https://api.themoviedb.org")
                 .setTmdbApiKey("")

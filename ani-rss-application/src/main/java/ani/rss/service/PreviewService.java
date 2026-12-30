@@ -14,7 +14,6 @@ import cn.hutool.core.util.ObjectUtil;
 import cn.hutool.core.util.StrUtil;
 
 import java.io.File;
-import java.net.SocketTimeoutException;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.*;
@@ -127,15 +126,14 @@ public final class PreviewService {
                         .setMarkerEpisode(Ani.OFFSET_SCOPE_RENAME.equals(item.getScopeSnapshot()) ? raw : logical);
                 rows.putIfAbsent(row, item);
             }
-            String status = !rows.isEmpty() ? "SUCCESS" : feed.rawCount() == 0 ? "EMPTY" : "FILTERED";
+            String status = feed.status();
             return new Source(id, main, label, auto, status, rows.size(), "", List.copyOf(rows.values()));
         } catch (RuntimeException error) {
             // Never return exception text containing URLs, cookies, or feed contents.
             String message = "请求或解析失败";
-            for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-                if (cause instanceof SocketTimeoutException) message = "请求超时";
-                if (cause instanceof IllegalStateException && String.valueOf(cause.getMessage()).matches("HTTP [0-9]{3}"))
-                    message = cause.getMessage();
+            if (error instanceof ItemsUtil.FeedFailure) {
+                if ("TIMEOUT".equals(error.getMessage())) message = "请求超时";
+                if (error.getMessage().startsWith("HTTP ")) message = error.getMessage();
             }
             return new Source(id, main, label, auto, "ERROR", 0, message, List.of());
         }

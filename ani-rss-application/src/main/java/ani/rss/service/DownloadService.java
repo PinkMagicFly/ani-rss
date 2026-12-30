@@ -1,9 +1,9 @@
 package ani.rss.service;
 
 import ani.rss.state.Activity;
+import ani.rss.state.SubscriptionRules;
 import ani.rss.state.DownloadJournal;
 import ani.rss.state.DeliveryJournal;
-import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.FileUtils;
 import ani.rss.commons.PinyinUtils;
 import ani.rss.entity.*;
@@ -21,14 +21,17 @@ import cn.hutool.core.thread.ThreadUtil;
 import cn.hutool.core.util.ObjectUtil;
 import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
-import lombok.Synchronized;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import wushuo.tmdb.api.entity.Tmdb;
 
 import java.io.File;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 
 /**
  * 下载的主要逻辑
@@ -36,120 +39,175 @@ import java.util.*;
 @Slf4j
 @Service
 public class DownloadService {
-    private static final Object LOCK = new Object();
-    public record DownloadAniResult(int itemCount, int addedCount) {
+    private final Clock clock;
+    private final LongSupplier jitter;
+
+    public DownloadService() {
+        this(Clock.systemUTC(), () -> ThreadLocalRandom.current().nextLong(5_001));
     }
 
-    /**
-     * 下载动漫
-     *
-     * @param ani
-     */
-    @Synchronized("LOCK")
-    public DownloadAniResult downloadAni(Ani ani) {
-        Config config = ConfigUtil.CONFIG;
-        if (!"qBittorrent".equals(config.getDownloadToolType())) return new DownloadAniResult(0, 0);
+    public DownloadService(Clock clock, LongSupplier jitter) {
+        this.clock = clock;
+        this.jitter = jitter;
+    }
 
-        String title = ani.getTitle();
+    public record SourceResult(String sourceId, String alias, Set<RssSchedule.Trigger> triggers,
+                               String status, List<Item> items, RssCheck check) {}
+
+    public record DownloadAniResult(List<SourceResult> sources, int addedCount, int notAddedCount,
+                                    String deliveryError) {
+        public List<Item> candidates() {
+            return sources.stream().flatMap(s -> s.items().stream()).toList();
+        }
+
+        public String status() {
+            if (sources.isEmpty()) return "SKIPPED";
+            long failures = sources.stream().filter(s -> s.check().error() != null).count();
+            if (failures == 0) return "SUCCESS";
+            return failures == sources.size() ? "FAILED" : "PARTIAL";
+        }
+    }
+
+    private static boolean active(Ani ani) {
+        return Boolean.TRUE.equals(ani.getEnable()) && AniUtil.ANI_LIST.stream().anyMatch(a -> a == ani);
+    }
+
+    /** The live subscription owns its check lock. Never hold the settings lock for feed I/O. */
+    public DownloadAniResult downloadAni(RssSchedule.Request request, BooleanSupplier login) {
+        Ani ani = request.ani();
+        synchronized (ani) {
+            List<RssSchedule.Source> due;
+            Ani snapshot;
+            synchronized (AniUtil.class) {
+                if (!active(ani)) return new DownloadAniResult(List.of(), 0, 0, null);
+                due = RssSchedule.due(request, ConfigUtil.CONFIG, clock.millis());
+                if (due.isEmpty()) return new DownloadAniResult(List.of(), 0, 0, null);
+                snapshot = ObjectUtil.clone(ani);
+            }
+
+            List<SourceResult> results = new ArrayList<>();
+            for (var source : due) {
+                synchronized (AniUtil.class) {
+                    if (!active(ani)) break;
+                    if (source.backup() != null && !Boolean.TRUE.equals(ConfigUtil.CONFIG.getStandbyRss())) continue;
+                }
+                results.add(fetch(snapshot, source, clock.millis()));
+            }
+
+            Delivery delivery = new Delivery();
+            try {
+                if (results.stream().anyMatch(s -> !s.items().isEmpty()) && active(ani)) {
+                    deliver(ani, results, delivery, login);
+                }
+            } catch (RuntimeException failure) {
+                delivery.error = "DELIVERY";
+                log.warn("RSS 投递阶段异常 {}", failure.getClass().getSimpleName());
+            } finally {
+                saveChecks(ani, results);
+            }
+            return report(ani, results, delivery);
+        }
+    }
+
+    private static DownloadAniResult report(Ani ani, List<SourceResult> results, Delivery delivery) {
+        int notAdded = delivery.notAdded.values().stream().mapToInt(Integer::intValue).sum();
+        String error = delivery.error;
+        if (error == null && notAdded > 0) error = "QB_NOT_ADDED";
+        var round = new DownloadAniResult(List.copyOf(results), delivery.added, notAdded, error);
+        for (SourceResult source : results) {
+            int added = delivery.additions.getOrDefault(source.sourceId(), 0);
+            int missed = delivery.notAdded.getOrDefault(source.sourceId(), 0);
+            String status = source.status();
+            if (source.check().error() != null) status = source.check().error();
+            else if (missed > 0) status = "QB_NOT_ADDED";
+            else if (!source.items().isEmpty() && added == 0)
+                status = delivery.error != null ? delivery.error : "无新集";
+            log.info("{} RSS {} 来源={} 结果={} 候选={} 新增={} 下次重试={}",
+                    safe(ani.getTitle()), source.triggers(), source.alias(), status, source.items().size(),
+                    added, source.check().nextRetryAt());
+        }
+        log.info("{} RSS {} 新增={} 未添加={} 投递错误={}", safe(ani.getTitle()), round.status(),
+                round.addedCount(), notAdded, Objects.requireNonNullElse(error, "无"));
+        return round;
+    }
+
+    private static String safe(String value) {
+        return value == null || value.contains("://") ? "-" : value.replaceAll("[\\r\\n]", "");
+    }
+
+    private SourceResult fetch(Ani ani, RssSchedule.Source source, long started) {
+        StandbyRss backup = source.backup();
+        String alias = backup == null ? "主源" : "备源 " + safe(backup.getLabel());
+        ItemsUtil.Feed feed;
+        try {
+            feed = backup == null ? ItemsUtil.getItems(ani, false) : ItemsUtil.getStandbyItems(ani, backup, false);
+        } catch (RuntimeException failure) {
+            String error = failure instanceof ItemsUtil.FeedFailure ? failure.getMessage() : "PARSE";
+            return new SourceResult(source.id(), alias, source.triggers(), "ERROR", List.of(),
+                    RssSchedule.finish(source, started, clock.millis(), error, ConfigUtil.CONFIG, jitter));
+        }
+        return new SourceResult(source.id(), alias, source.triggers(), feed.status(), List.copyOf(feed.items()),
+                RssSchedule.finish(source, started, clock.millis(), null, ConfigUtil.CONFIG, jitter));
+    }
+
+    private static void saveChecks(Ani ani, List<SourceResult> results) {
+        synchronized (AniUtil.class) {
+            if (!active(ani) || results.isEmpty()) return;
+            Map<String, RssCheck> checks = new HashMap<>(ani.getRssChecks());
+            for (SourceResult result : results) checks.put(result.sourceId(), result.check());
+            ani.setRssChecks(Map.copyOf(checks));
+            // Legacy fields are summaries only. They never advance a failed source.
+            checks.values().stream().mapToLong(RssCheck::lastSuccess).max().ifPresent(ani::setLastRssCheckTime);
+            RssSchedule.activeSources(ani, ConfigUtil.CONFIG).keySet().stream()
+                    .mapToLong(id -> checks.containsKey(id) ? checks.get(id).completedSlot() : 0)
+                    .min().ifPresent(ani::setLastRssScheduleTriggerTime);
+            AniUtil.sync();
+        }
+    }
+
+    private static final class Delivery {
+        long count;
+        int added;
+        final Map<String, Integer> notAdded = new HashMap<>();
+        String error;
+        final Map<String, Integer> additions = new HashMap<>();
+        final Set<Double> episodes = new HashSet<>();
+        final Set<String> hashes = new HashSet<>();
+    }
+
+    // Keep the global download limit consistent across subscriptions while RSS requests run independently.
+    private synchronized void deliver(Ani ani, List<SourceResult> results, Delivery delivery, BooleanSupplier login) {
+        if (!"qBittorrent".equals(ConfigUtil.CONFIG.getDownloadToolType()) || !login.getAsBoolean()) {
+            delivery.error = "QB_UNAVAILABLE";
+            return;
+        }
         List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
-
         DownloadJournal.reconcile(ani, torrentsInfos);
-        long count = torrentsInfos
-                .stream()
-                .filter(it -> {
-                    TorrentsInfo.State state = it.getState();
-                    if (Objects.isNull(state)) {
-                        return true;
-                    }
-                    // 未下载完成
-                    return !List.of(
-                            TorrentsInfo.State.queuedUP.name(),
-                            TorrentsInfo.State.uploading.name(),
-                            TorrentsInfo.State.stalledUP.name(),
-                            TorrentsInfo.State.pausedUP.name(),
-                            TorrentsInfo.State.stoppedUP.name()
-                    ).contains(state.name());
-                })
-                .count();
+        delivery.count = torrentsInfos.stream().filter(it -> it.getState() == null || !EnumSet.of(
+                TorrentsInfo.State.queuedUP, TorrentsInfo.State.uploading, TorrentsInfo.State.stalledUP,
+                TorrentsInfo.State.pausedUP, TorrentsInfo.State.stoppedUP).contains(it.getState())).count();
 
         String savePath = getDownloadPath(ani);
-
-        List<Item> mainItems;
-        try {
-            mainItems = ItemsUtil.getItems(ani);
-        } catch (Exception e) {
-            String message = ExceptionUtils.getMessage(e);
-            log.error("{} 主RSS检查失败 {}", title, message);
-            log.error(message, e);
-            mainItems = new ArrayList<>();
+        List<Item> checked = new ArrayList<>();
+        for (SourceResult source : results) {
+            if (source.items().isEmpty()) continue;
+            checked.addAll(source.items());
+            refreshAniSubgroup(ani, source.items());
+            downloadSource(ani, source.items(), torrentsInfos, delivery, savePath);
         }
-        boolean subgroupChanged = refreshAniSubgroup(ani, mainItems);
-        log.debug("{} 主RSS共 {} 个", title, mainItems.size());
-
-        List<Item> checkedItems = new ArrayList<>(mainItems);
-        SourceDownloadResult sourceResult = downloadSource(ani, mainItems, torrentsInfos, count, savePath);
-        count = sourceResult.count();
-
-        boolean sync = sourceResult.sync();
-        int addedCount = sourceResult.addedCount();
-
-        if (addedCount == 0 && config.getStandbyRss()) {
-            List<StandbyRss> standbyRssList = ani.getStandbyRssList();
-            if (Objects.nonNull(standbyRssList)) {
-                for (StandbyRss standbyRss : standbyRssList) {
-                    ThreadUtil.sleep(1000);
-                    try {
-                        List<Item> standbyItems = ItemsUtil.getStandbyItems(ani, standbyRss);
-                        checkedItems.addAll(standbyItems);
-                        log.debug("{} 备用RSS {} 共 {} 个", title, StrUtil.blankToDefault(standbyRss.getLabel(), "未知字幕组"), standbyItems.size());
-                        sourceResult = downloadSource(ani, standbyItems, torrentsInfos, count, savePath);
-                        count = sourceResult.count();
-                        sync = sync || sourceResult.sync();
-                        addedCount += sourceResult.addedCount();
-                        subgroupChanged = refreshAniSubgroup(ani, standbyItems) || subgroupChanged;
-                        if (sourceResult.addedCount() > 0) {
-                            break;
-                        }
-                    } catch (Exception e) {
-                        String message = ExceptionUtils.getMessage(e);
-                        log.error("{} 备用RSS检查失败 {}", title, message);
-                        log.error(message, e);
-                    }
-                }
-            }
+        if (delivery.added > 0) {
+            ani.setCurrentEpisodeNumber(ItemsUtil.currentEpisodeNumber(ani));
+            ani.setLastDownloadTime(clock.millis());
         }
-
-        if (sync) {
-            int size = ItemsUtil.currentEpisodeNumber(ani);
-            // 更新当前集数
-            ani.setCurrentEpisodeNumber(size);
-            // 更新下载时间
-            ani.setLastDownloadTime(System.currentTimeMillis());
-            AniUtil.sync();
-        } else if (subgroupChanged) {
-            AniUtil.sync();
-        }
-
-        ItemsUtil.omit(ani, checkedItems);
-        // Legacy markers are evidence only. Completion requires per-episode verification.
-        return new DownloadAniResult(checkedItems.size(), addedCount);
+        ItemsUtil.omit(ani, checked);
     }
 
-    private record SourceDownloadResult(long count, int addedCount, boolean sync) {
-    }
-
-    private SourceDownloadResult downloadSource(Ani ani,
-                                                List<Item> items,
-                                                List<TorrentsInfo> torrentsInfos,
-                                                long count,
-                                                String savePath) {
+    private void downloadSource(Ani ani, List<Item> items, List<TorrentsInfo> torrentsInfos,
+                                Delivery delivery, String savePath) {
         Config config = ConfigUtil.CONFIG;
         Integer downloadCount = config.getDownloadCount();
         Integer delayedDownload = config.getDelayedDownload();
         Boolean downloadNew = ani.getDownloadNew();
-
-        boolean sync = false;
-        int addedCount = 0;
 
         List<Item> eligible = items.stream().filter(item -> DownloadJournal.permits(ani, item, true)).toList();
         ItemsUtil.procrastinating(ani, eligible);
@@ -157,6 +215,8 @@ public class DownloadService {
             if (TorrentUtil.hasEpisodeMarker(ani, item) || !DownloadJournal.permits(ani, item, true)) continue;
             String reName = item.getReName();
             String hash = item.getInfoHash();
+            double logical = SubscriptionRules.logical(item);
+            if (delivery.episodes.contains(logical) || delivery.hashes.contains(hash)) continue;
 
             if (downloadNew) {
                 Item newItem = items.get(items.size() - 1);
@@ -176,9 +236,9 @@ public class DownloadService {
 
             Date pubDate = item.getPubDate();
             if (Objects.nonNull(pubDate) && delayedDownload > 0) {
-                Date now = DateUtil.offset(new Date(), DateField.MINUTE, -delayedDownload);
+                Date now = DateUtil.offset(new Date(clock.millis()), DateField.MINUTE, -delayedDownload);
                 if (now.getTime() < pubDate.getTime()) {
-                    log.info("延迟下载 {}", reName);
+                    log.info("延迟下载 {}", safe(reName));
                     continue;
                 }
             }
@@ -193,7 +253,7 @@ public class DownloadService {
                 continue;
             }
 
-            if (downloadCount > 0 && count >= downloadCount) {
+            if (downloadCount > 0 && delivery.count >= downloadCount) {
                 log.debug("达到同时下载数量限制 {}", downloadCount);
                 continue;
             }
@@ -209,24 +269,23 @@ public class DownloadService {
                 ani.setSubgroup(itemSubgroup);
             }
 
-            if (!AniUtil.ANI_LIST.contains(ani)) {
-                return new SourceDownloadResult(count, addedCount, sync);
-            }
-
+            if (!active(ani)) return;
+            if (!delivery.hashes.add(item.getInfoHash())) continue;
+            delivery.episodes.add(logical);
             if (download(ani, item, savePath, saveTorrent)) {
-                sync = true;
-                addedCount++;
-                count++;
+                delivery.added++;
+                delivery.count++;
+                delivery.additions.merge(item.getSourceId(), 1, Integer::sum);
+            } else {
+                delivery.notAdded.merge(item.getSourceId(), 1, Integer::sum);
             }
         }
-
-        return new SourceDownloadResult(count, addedCount, sync);
     }
 
-    private boolean refreshAniSubgroup(Ani ani, List<Item> items) {
+    private void refreshAniSubgroup(Ani ani, List<Item> items) {
         String currentSubgroup = StrUtil.blankToDefault(ani.getSubgroup(), "");
         if (StrUtil.isNotBlank(currentSubgroup) && !"未知字幕组".equals(currentSubgroup)) {
-            return false;
+            return;
         }
 
         String subgroup = items.stream()
@@ -243,15 +302,14 @@ public class DownloadService {
                         .orElse(""));
 
         if (StrUtil.isBlank(subgroup)) {
-            return false;
+            return;
         }
 
         if (Objects.equals(ani.getSubgroup(), subgroup)) {
-            return false;
+            return;
         }
 
         ani.setSubgroup(subgroup);
-        return true;
     }
 
     /**
@@ -272,7 +330,7 @@ public class DownloadService {
         subgroup = StrUtil.blankToDefault(subgroup, "未知字幕组");
         ani.setSubgroup(subgroup);
 
-        log.info("添加下载 {}", name);
+        log.info("添加下载 {}", safe(name));
 
         if (!torrentFile.exists()) {
             log.error("种子下载出现问题 {} {}", name, FileUtils.getAbsolutePath(torrentFile));

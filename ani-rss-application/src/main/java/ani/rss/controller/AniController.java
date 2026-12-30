@@ -18,6 +18,7 @@ import ani.rss.service.AniService;
 import ani.rss.service.ClearService;
 import ani.rss.service.DownloadService;
 import ani.rss.service.PreviewService;
+import ani.rss.service.RssSchedule;
 import ani.rss.task.RssTask;
 import ani.rss.util.other.*;
 import cn.hutool.core.bean.BeanUtil;
@@ -42,13 +43,11 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.io.File;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.ToLongFunction;
 
 @Slf4j
 @RestController
 public class AniController extends BaseController {
-    public static final AtomicBoolean DOWNLOAD = new AtomicBoolean(false);
 
     @Resource
     private AniService aniService;
@@ -70,6 +69,7 @@ public class AniController extends BaseController {
 
             if (ani.getUpload() == null) ani.setUpload(ConfigUtil.CONFIG.getUpload());
             if (ani.getMessage() == null) ani.setMessage(true);
+            ani.setRssChecks(Map.of()).setLastRssCheckTime(0L).setLastRssScheduleTriggerTime(0L);
             SubscriptionRules.initialize(ani);
             Optional<Ani> first = AniUtil.ANI_LIST.stream()
                     .filter(it -> it.getId().equals(ani.getId()))
@@ -104,17 +104,7 @@ public class AniController extends BaseController {
             RssTask.wakeUp();
             Boolean enable = ani.getEnable();
             if (enable) {
-                Activity.submit(() -> {
-                    try {
-                        if (TorrentUtil.login()) {
-                            downloadService.downloadAni(ani);
-                        }
-                    } catch (Exception e) {
-                        String message = ExceptionUtils.getMessage(e);
-                        log.error("{} 初次下载检查失败 {}", title, message);
-                        log.error(message, e);
-                    }
-                });
+                RssTask.submit(downloadService, new RssSchedule.Request(ani, false));
             } else {
                 // 如果未开启订阅则只获取一下集数
                 Activity.submit(() -> {
@@ -126,7 +116,7 @@ public class AniController extends BaseController {
                     }
                 });
             }
-            log.info("添加订阅 {} {} {}", title, ani.getUrl(), ani.getId());
+            log.info("添加订阅 {} {}", title, ani.getId());
 
             return Result.success("添加订阅成功");
         }
@@ -168,7 +158,7 @@ public class AniController extends BaseController {
             HttpServletRequest request = Global.REQUEST.get();
             String move = request.getParameter("move");
             Ani previous = ObjectUtil.clone(first.get());
-            String[] ignoreProperties = {"currentEpisodeNumber", "lastDownloadTime", "lastRssCheckTime", "lastRssScheduleTriggerTime"};
+            String[] ignoreProperties = {"currentEpisodeNumber", "lastDownloadTime", "lastRssCheckTime", "lastRssScheduleTriggerTime", "rssChecks"};
             synchronized (LocalFiles.class) {
                 BeanUtil.copyProperties(ani, first.get(), ignoreProperties);
                 try {
@@ -235,7 +225,7 @@ public class AniController extends BaseController {
             }
             RssTask.wakeUp();
 
-            log.info("修改订阅 {} {} {}", ani.getTitle(), ani.getUrl(), ani.getId());
+            log.info("修改订阅 {} {}", ani.getTitle(), ani.getId());
             return Result.success("修改成功");
         }
     }
@@ -264,7 +254,7 @@ public class AniController extends BaseController {
                         FileUtil.del(torrentDir);
                         clearService.clearParentFile(torrentDir);
                     }
-                    log.info("删除订阅 {} {} {}", ani.getTitle(), ani.getUrl(), ani.getId());
+                    log.info("删除订阅 {} {}", ani.getTitle(), ani.getId());
                 }
                 if (!deleteFiles) {
                     // 不删除本地文件
@@ -393,14 +383,13 @@ public class AniController extends BaseController {
     @PostMapping("/batchEnable")
     public Result<Void> batchEnable(@RequestParam("value") Boolean value, @RequestBody List<String> ids) {
         Assert.notEmpty(ids, "未选择订阅");
-        for (Ani ani : AniUtil.ANI_LIST) {
-            String id = ani.getId();
-            if (!ids.contains(id)) {
-                continue;
+        synchronized (AniUtil.class) {
+            for (Ani ani : AniUtil.ANI_LIST) {
+                if (ids.contains(ani.getId())) ani.setEnable(value);
             }
-            ani.setEnable(value);
+            AniUtil.sync();
         }
-        AniUtil.sync();
+        RssTask.wakeUp();
         return Result.success("修改完成");
     }
 
@@ -409,8 +398,7 @@ public class AniController extends BaseController {
     @PostMapping("/refreshAll")
     public Result<Void> refreshAll() {
         // 未传Body, 刷新所有订阅
-        RssTask.sync();
-        Activity.submit(() -> RssTask.download(new AtomicBoolean(true), true));
+        RssTask.refreshAll(downloadService);
         return Result.success("已开始刷新RSS");
     }
 
@@ -424,25 +412,9 @@ public class AniController extends BaseController {
         if (first.isEmpty()) {
             return Result.error("修改失败");
         }
-        synchronized (DOWNLOAD) {
-            if (DOWNLOAD.get()) {
-                return Result.error("存在未完成任务，请等待...");
-            }
-            DOWNLOAD.set(true);
-        }
         Ani downloadAni = first.get();
-        Activity.submit(() -> {
-            try {
-                if (TorrentUtil.login()) {
-                    downloadService.downloadAni(downloadAni);
-                }
-            } catch (Exception e) {
-                String message = ExceptionUtils.getMessage(e);
-                log.error(message, e);
-            } finally {
-                DOWNLOAD.set(false);
-            }
-        });
+        if (!Boolean.TRUE.equals(downloadAni.getEnable())) return Result.error("订阅未启用");
+        RssTask.submit(downloadService, new RssSchedule.Request(downloadAni, true));
         return Result.success("已开始刷新RSS {}", downloadAni.getTitle());
     }
 
@@ -530,6 +502,7 @@ public class AniController extends BaseController {
                             .setId(UUID.fastUUID().toString());
                     if (ani.getUpload() == null) ani.setUpload(ConfigUtil.CONFIG.getUpload());
                     if (ani.getMessage() == null) ani.setMessage(true);
+                    ani.setRssChecks(Map.of());
                     SubscriptionRules.initialize(ani);
                     next.add(ani);
                     continue;
@@ -548,13 +521,14 @@ public class AniController extends BaseController {
                 SubscriptionRules.preserve(first.get(), ani);
                 if (ani.getUpload() == null) ani.setUpload(first.get().getUpload());
                 if (ani.getMessage() == null) ani.setMessage(first.get().getMessage());
-                String[] ignoreProperties = new String[]{"id", "currentEpisodeNumber", "lastDownloadTime", "lastRssCheckTime", "lastRssScheduleTriggerTime"};
+                String[] ignoreProperties = new String[]{"id", "currentEpisodeNumber", "lastDownloadTime", "lastRssCheckTime", "lastRssScheduleTriggerTime", "rssChecks"};
                 Ani updated = ObjectUtil.clone(first.get());
                 BeanUtil.copyProperties(ani, updated, ignoreProperties);
                 next.set(next.indexOf(first.get()), updated);
             }
 
             AniUtil.replaceSubscriptions(next);
+            RssTask.wakeUp();
             return Result.success("导入成功");
         }
     }

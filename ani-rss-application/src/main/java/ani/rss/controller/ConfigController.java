@@ -15,6 +15,7 @@ import ani.rss.entity.web.Result;
 import ani.rss.entity.web.ResultCode;
 import ani.rss.service.ClearService;
 import ani.rss.service.TaskService;
+import ani.rss.task.RssTask;
 import ani.rss.util.basic.HttpReq;
 import ani.rss.util.other.AfdianUtil;
 import ani.rss.state.LocalFiles;
@@ -139,6 +140,7 @@ public class ConfigController extends BaseController {
         }
 
         ConfigUtil.save(config);
+        RssTask.wakeUp();
         Integer newRenameSleepSeconds = config.getRenameSleepSeconds();
         Integer newSleep = config.getRssSleepMinutes();
 

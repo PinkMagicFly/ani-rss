@@ -2,6 +2,7 @@ package ani.rss.state;
 
 import ani.rss.entity.Ani;
 import ani.rss.entity.Item;
+import ani.rss.entity.RssCheck;
 import ani.rss.entity.StandbyRss;
 import ani.rss.entity.TorrentBan;
 
@@ -42,6 +43,15 @@ public final class SubscriptionRules {
             if (missing(rss.getSourceId())) rss.setSourceId(stable(ani.getId(), "standby", rss.getUrl().trim()));
             if (!ids.add(rss.getSourceId())) throw new IllegalArgumentException("来源 ID 冲突，请核对重复备源");
             if (rss.getOffset() == null) rss.setOffset(0);
+        }
+        if (!preview) {
+            Map<String, RssCheck> checks = new HashMap<>(Objects.requireNonNullElse(ani.getRssChecks(), Map.of()));
+            checks.keySet().retainAll(ids);
+            if (Boolean.FALSE.equals(ani.getEnable())) {
+                checks.replaceAll((id, check) -> new RssCheck(check.lastAttempt(), check.lastSuccess(),
+                        0, 0, check.completedSlot(), 0, check.error()));
+            }
+            ani.setRssChecks(Map.copyOf(checks));
         }
         if (ani.getRuleRevision() == null) ani.setRuleRevision(0L);
         if (ani.getRuleRevision() < 0) throw new IllegalArgumentException("ruleRevision 无效");

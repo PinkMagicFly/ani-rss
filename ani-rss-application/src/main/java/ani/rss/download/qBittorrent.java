@@ -1,6 +1,5 @@
 package ani.rss.download;
 
-import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.FileUtils;
 import ani.rss.commons.GsonStatic;
 import ani.rss.entity.Ani;
@@ -124,9 +123,7 @@ public class qBittorrent implements BaseDownload {
                         return "Ok.".equalsIgnoreCase(body);
                     });
         } catch (Exception e) {
-            String message = ExceptionUtils.getMessage(e);
-            log.error(message, e);
-            log.error("登录 qBittorrent 失败 {}", message);
+            log.error("登录 qBittorrent 失败 {}", e.getClass().getSimpleName());
         }
         return false;
     }

@@ -17,7 +17,7 @@ export let configData = {
     "customTags": [],
     "delayedDownload": 0,
     "scoreShow": true,
-    "rssSleepMinutes": 15,
+    "rssSleepMinutes": 30,
     "renameSleepSeconds": 10,
     "gcSleep": 10,
     "rename": true,

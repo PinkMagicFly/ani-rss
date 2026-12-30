@@ -11,6 +11,7 @@ import wushuo.tmdb.api.entity.Tmdb;
 import java.io.Serializable;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 订阅
@@ -306,6 +307,8 @@ public class Ani implements Serializable {
 
     @Schema(description = "上次RSS检查时间")
     private Long lastRssCheckTime;
+
+    private volatile Map<String, RssCheck> rssChecks = Map.of();
 
     /**
      * 自定义RSS周计划开关

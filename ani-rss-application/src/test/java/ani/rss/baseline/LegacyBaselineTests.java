@@ -9,6 +9,7 @@ import ani.rss.entity.Config;
 import ani.rss.entity.Item;
 import ani.rss.entity.TorrentsInfo;
 import ani.rss.service.DownloadService;
+import ani.rss.service.RssSchedule;
 import ani.rss.service.PreviewService.Source;
 import ani.rss.state.DownloadJournal;
 import ani.rss.state.StateStore;
@@ -91,7 +92,7 @@ class LegacyBaselineTests {
             ani.setUrl(ani.getUrl().replace(ORIGIN, local.base));
             ani.getStandbyRssList().forEach(rss -> rss.setUrl(rss.getUrl().replace(ORIGIN, local.base)));
         }
-        series = AniUtil.ANI_LIST.get(0);
+        series = AniUtil.ANI_LIST.get(0).setEnable(true);
         TorrentUtil.DOWNLOAD = new qBittorrent(downloads);
     }
 
@@ -262,11 +263,169 @@ class LegacyBaselineTests {
         assertEquals(Map.of("GET /rss/main", 2), local.calls());
     }
 
+    private static final long SUNDAY = java.time.Instant.parse("2026-04-05T15:32:00Z").toEpochMilli();
+    private static final String EMPTY = "<rss><channel/></rss>";
+
+    private DownloadService.DownloadAniResult check(long time, boolean manual) {
+        var clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(time), java.time.ZoneOffset.UTC);
+        var service = new DownloadService(clock, () -> 0);
+        return service.downloadAni(new RssSchedule.Request(series, manual), () -> TorrentUtil.DOWNLOAD.login(true, CONFIG));
+    }
+
+    private void scheduledPair() {
+        CONFIG.setSkip5(true).setRssSleepMinutes(30);
+        series.setStandbyRssList(List.of(series.getStandbyRssList().get(0)))
+                .setCustomRssScheduleEnable(true).setRssScheduleWeeks(List.of(1)).setRssScheduleTime("23:32");
+    }
+
+    @Test
+    void sundayPartialFailureRetriesOnlyMainAndCompletesOnce() throws Exception {
+        scheduledPair();
+        series.getNotDownload().clear();
+        String main = series.getSourceId(), mirror = series.getStandbyRssList().get(0).getSourceId();
+        String xml = Files.readString(FIXTURES.resolve("main.xml")).replace(ORIGIN, local.base);
+        local.script("GET /rss/main", EMPTY, "HTTP 502", "HTTP 502", xml);
+        local.script("GET /rss/mirror", EMPTY, EMPTY);
+        local.onAdd = () -> local.torrents = receipt(new Item().setInfoHash("3fb6ba0cff9ed82a689347f8d604f6dc63434fb6"));
+
+        assertEquals("SUCCESS", check(SUNDAY - 60_000, true).status());
+        assertEquals(0, series.getRssChecks().get(main).completedSlot());
+        var partial = check(SUNDAY, false);
+        assertEquals("PARTIAL", partial.status());
+        assertEquals("HTTP 502", partial.sources().get(0).check().error());
+        assertEquals("EMPTY", partial.sources().get(1).status());
+        assertEquals(SUNDAY, series.getRssChecks().get(mirror).completedSlot());
+        assertEquals(SUNDAY - 60_000, series.getRssChecks().get(main).lastSuccess());
+        assertEquals(SUNDAY + 60_000, series.getRssChecks().get(main).nextRetryAt());
+        assertEquals("SKIPPED", check(SUNDAY + 30_000, false).status());
+        assertEquals("FAILED", check(SUNDAY + 60_000, false).status());
+        assertEquals(SUNDAY + 360_000, series.getRssChecks().get(main).nextRetryAt());
+        var retry = check(SUNDAY + 360_000, false);
+        assertEquals(1, retry.addedCount());
+        assertEquals(1, retry.sources().size());
+        assertEquals(main, retry.sources().get(0).sourceId());
+        assertEquals(0, series.getRssChecks().get(main).failures());
+        assertEquals(SUNDAY, series.getRssChecks().get(main).completedSlot());
+        assertEquals("SKIPPED", check(SUNDAY + 360_001, false).status());
+        assertEquals(4, local.calls().get("GET /rss/main"));
+        assertEquals(2, local.calls().get("GET /rss/mirror"));
+        assertEquals(1, local.calls().get(ADD));
+        assertTrue(local.calls().keySet().stream().noneMatch(k -> k.contains("/api/fs/") || k.contains("/api/task/")));
+    }
+
+    @Test
+    void invalidPagesStayFailedAcrossReloadAndPreviewNeverConsumesRetry() throws Exception {
+        scheduledPair();
+        series.setLastRssCheckTime(SUNDAY - 1_800_000);
+        local.script("GET /rss/main", "<html><channel/></html>", EMPTY, EMPTY);
+        local.script("GET /rss/mirror", "<rss><channel>", "<rss><channel><item/></channel></rss>");
+        var failure = check(SUNDAY, false);
+        assertEquals("FAILED", failure.status());
+        for (var source : failure.sources()) {
+            assertEquals("PARSE", source.check().error());
+            assertEquals(2, source.triggers().size());
+            assertEquals(SUNDAY, source.check().pendingSlot());
+            assertEquals(SUNDAY - 1_800_000, source.check().lastSuccess());
+        }
+        var before = series.getRssChecks();
+        AniUtil.load();
+        series = AniUtil.ANI_LIST.get(0);
+        assertEquals(before, series.getRssChecks());
+        assertEquals("EMPTY", sources(preview(series, series.getSourceId())).get(0).status());
+        assertEquals(before, series.getRssChecks());
+        assertEquals("SKIPPED", check(SUNDAY + 59_999, false).status());
+        var retry = check(SUNDAY + 60_000, false);
+        assertEquals(List.of("EMPTY", "FILTERED"), retry.sources().stream().map(DownloadService.SourceResult::status).toList());
+        assertEquals(SUNDAY, series.getLastRssScheduleTriggerTime());
+        assertEquals(Map.of("GET /rss/main", 3, "GET /rss/mirror", 2), local.calls());
+    }
+
+    @Test
+    void backupSuppliesAnotherEpisodeEvenAfterMainAdded() {
+        CONFIG.setSkip5(true);
+        series.getNotDownload().clear();
+        series.getStandbyRssList().get(1).setOffset(1);
+        String main = "3fb6ba0cff9ed82a689347f8d604f6dc63434fb6";
+        String alternate = "6f6cf820d1c8ecaa097eea7a0a9858af74b15494";
+        local.onAdd = () -> local.torrents = receipt(new Item().setInfoHash(local.calls().get(ADD) == 1 ? main : alternate));
+        var result = check(SUNDAY, true);
+        assertEquals(3, result.candidates().size());
+        assertEquals(2, result.addedCount());
+        assertEquals(2, local.calls().get(ADD));
+        assertEquals(List.of(1, 2), List.copyOf(ItemsUtil.episodeMarkerNumbers(series)));
+        assertFalse(local.calls().containsKey(COPY));
+    }
+
+    @Test
+    void rejectedAddDoesNotRetryRssOrPostMirror() {
+        CONFIG.setSkip5(true);
+        series.getNotDownload().clear();
+        local.addResponse = "Fails.";
+        var result = check(SUNDAY, true);
+        assertEquals("SUCCESS", result.status());
+        assertEquals(0, result.addedCount());
+        assertEquals(1, result.notAddedCount());
+        assertEquals("QB_NOT_ADDED", result.deliveryError());
+        assertEquals(1, local.calls().get(ADD));
+        assertTrue(series.getRssChecks().values().stream().allMatch(s -> s.nextRetryAt() == 0 && s.lastSuccess() == SUNDAY));
+        assertEquals("SKIPPED", check(SUNDAY + 60_000, false).status());
+        assertTrue(ItemsUtil.episodeMarkerNumbers(series).isEmpty());
+    }
+
+    @Test
+    void concurrentManualAndTimerShareOneRoundAndOneAdd() throws Exception {
+        scheduledPair();
+        series.getNotDownload().clear();
+        local.onAdd = () -> local.torrents = receipt(new Item().setInfoHash("3fb6ba0cff9ed82a689347f8d604f6dc63434fb6"));
+        CountDownLatch fetched = new CountDownLatch(1), release = new CountDownLatch(1);
+        var timer = CompletableFuture.supplyAsync(() -> {
+            try (var mock = mockStatic(ConfigUtil.class, CALLS_REAL_METHODS)) {
+                mock.when(ConfigUtil::getConfigDir).thenReturn(temp.toFile());
+                return downloads.downloadAni(new RssSchedule.Request(series, false), () -> {
+                    fetched.countDown();
+                    try { assertTrue(release.await(10, TimeUnit.SECONDS)); }
+                    catch (InterruptedException e) { throw new AssertionError(e); }
+                    return TorrentUtil.DOWNLOAD.login(true, CONFIG);
+                });
+            }
+        });
+        assertTrue(fetched.await(10, TimeUnit.SECONDS));
+        var manual = new RssSchedule.Request(series, true);
+        release.countDown();
+        assertEquals("SKIPPED", downloads.downloadAni(manual, () -> fail("duplicate")).status());
+        var round = timer.get(10, TimeUnit.SECONDS);
+        assertEquals(2, round.sources().size());
+        assertEquals(1, round.addedCount());
+        assertEquals(1, local.calls().get("GET /rss/main"));
+        assertEquals(1, local.calls().get("GET /rss/mirror"));
+        assertEquals(1, local.calls().get(ADD));
+    }
+
+    @Test
+    void disablingSubscriptionCancelsPendingRetryAndQueuedManual() {
+        scheduledPair();
+        series.setUrl(local.base + "/rss/bad");
+        CONFIG.setStandbyRss(false);
+        long now = SUNDAY;
+        assertEquals("FAILED", check(now, true).status());
+        var queued = new RssSchedule.Request(series, true);
+        assertEquals(now, series.getRssChecks().get(series.getSourceId()).pendingSlot());
+        new AniController().batchEnable(false, List.of(series.getId()));
+        assertEquals(0, series.getRssChecks().get(series.getSourceId()).nextRetryAt());
+        assertEquals(0, series.getRssChecks().get(series.getSourceId()).pendingSlot());
+        assertEquals("SKIPPED", downloads.downloadAni(queued, () -> fail("disabled")).status());
+        assertEquals("SKIPPED", check(now + 60_000, false).status());
+        assertEquals(1, local.calls().get("GET /rss/bad"));
+        assertFalse(local.calls().containsKey(ADD));
+    }
+
     @Test
     void oldBanBlocksEveryHashForFileEpisodeOne() {
         CONFIG.setSkip5(true);
         assertTrue(TorrentUtil.DOWNLOAD.login(true, CONFIG));
-        assertEquals(new DownloadService.DownloadAniResult(3, 0), downloads.downloadAni(series));
+        var result = downloads.downloadAni(new RssSchedule.Request(series, true), () -> true);
+        assertEquals(3, result.candidates().size());
+        assertEquals(0, result.addedCount());
         assertEquals(Map.of("POST /api/v2/auth/login", 1, INFO, 1,
                 "GET /rss/main", 1, "GET /rss/mirror", 1, "GET /rss/alternate", 1), local.calls());
         assertTrue(ItemsUtil.episodeMarkerNumbers(series).isEmpty());
@@ -289,7 +448,9 @@ class LegacyBaselineTests {
                     """.formatted(first.getInfoHash());
         };
 
-        assertEquals(new DownloadService.DownloadAniResult(1, 1), downloads.downloadAni(series));
+        var result = downloads.downloadAni(new RssSchedule.Request(series, true), () -> true);
+        assertEquals(3, result.candidates().size());
+        assertEquals(1, result.addedCount());
         assertFalse(seenAtAdd.get());
         assertEquals(0, Files.size(marker));
         var task = TorrentUtil.DOWNLOAD.getTorrentsInfos().get(0);
@@ -300,7 +461,7 @@ class LegacyBaselineTests {
         var torrent = new TorrentFile(TorrentUtil.getTorrent(series, first));
         assertEquals(first.getInfoHash(), torrent.getHexHash().toLowerCase());
         assertEquals(Map.of("POST /api/v2/auth/login", 1, INFO, 5, ADD, 1,
-                "GET /rss/main", 2, "GET /main/" + first.getInfoHash() + ".torrent", 1), local.calls());
+                "GET /rss/main", 2, "GET /rss/mirror", 1, "GET /rss/alternate", 1, "GET /main/" + first.getInfoHash() + ".torrent", 1), local.calls());
     }
 
     private Snapshot update(long revision, Change... changes) throws Exception {
@@ -384,7 +545,7 @@ class LegacyBaselineTests {
         update(0, episode(1, Action.ALLOW), torrent(items.get(0), Action.BAN));
         assertTrue(TorrentUtil.DOWNLOAD.login(true, CONFIG));
         local.onAdd = () -> local.torrents = receipt(items.get(2));
-        assertEquals(1, downloads.downloadAni(series).addedCount());
+        assertEquals(1, downloads.downloadAni(new RssSchedule.Request(series, true), () -> true).addedCount());
         assertEquals(1, local.calls().get(ADD));
         assertTrue(local.calls().keySet().stream().noneMatch(k -> k.contains("/main/") || k.contains("/mirror/")));
         assertEquals(items.get(2).getInfoHash(), update(1).submitted().get(0).infoHash());
@@ -492,6 +653,7 @@ class LegacyBaselineTests {
     void creationManualRefreshAndScheduledEntryPointsRespectTheSameBan() throws Exception {
         CONFIG.setSkip5(true);
         var first = ItemsUtil.getItems(series).get(0);
+        series.setEnable(false);
         var draft = ObjectUtil.clone(series).setId("added").setTitle("New Orbit").setFormBatch(null)
                 .setEnable(true).setNotDownload(List.of()).setStandbyRssList(List.of(series.getStandbyRssList().get(0)))
                 .setTorrentBans(List.of(new TorrentBan(first.getInfoHash(), List.of())));
@@ -508,7 +670,7 @@ class LegacyBaselineTests {
             assertEquals(200, controller.addAni(draft).getCode());
             assertEquals(200, controller.refreshAni(new IdDTO().setId("added")).getCode());
             assertEquals(200, controller.refreshAll().getCode());
-            draft.setLastRssCheckTime(0L);
+            draft.setRssChecks(Map.of()).setLastRssCheckTime(0L);
             RssTask.download(new AtomicBoolean(true));
         }
         assertEquals(4, local.calls().get("GET /rss/mirror"));
