@@ -28,6 +28,7 @@ import ani.rss.service.RssSchedule;
 import ani.rss.task.RssTask;
 import ani.rss.util.other.*;
 import cn.hutool.core.bean.BeanUtil;
+import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.comparator.PinyinComparator;
 import cn.hutool.core.date.DateUtil;
@@ -75,10 +76,8 @@ public class AniController extends BaseController {
             AniUtil.verify(ani);
 
             if (StrUtil.isNotBlank(ani.getFormBatch())) return Result.error("请重新创建订阅草稿");
-            if (ani.getOva() == null) ani.setOva(false);
             if (ani.getEnable() == null) ani.setEnable(false);
-            if (ani.getUpload() == null) ani.setUpload(ConfigUtil.CONFIG.getUpload());
-            if (ani.getMessage() == null) ani.setMessage(true);
+            BeanUtil.copyProperties(AniUtil.createAni(), ani, CopyOptions.create().setIgnoreNullValue(true).setOverride(false));
             ani.setTracking(null).setRssChecks(Map.of()).setLastRssCheckTime(0L).setLastRssScheduleTriggerTime(0L);
             SubscriptionRules.initialize(ani);
             Optional<Ani> first = AniUtil.ANI_LIST.stream()
@@ -279,7 +278,7 @@ public class AniController extends BaseController {
         SortTypeEnum sortType = config.getSortType();
 
         // 按拼音排序
-        List<Ani> list = AniUtil.ANI_LIST;
+        List<Ani> list = new ArrayList<>(AniUtil.ANI_LIST);
 
         list
                 .parallelStream()
@@ -303,7 +302,7 @@ public class AniController extends BaseController {
                 });
 
         if (sortType == SortTypeEnum.SCORE) {
-            list = CollUtil.sort(list, Comparator.comparingDouble(Ani::getScore).reversed());
+            list = CollUtil.sort(list, Comparator.comparingDouble((Ani a) -> Objects.requireNonNullElse(a.getScore(), 0.0)).reversed());
         }
 
         if (sortType == SortTypeEnum.PINYIN) {

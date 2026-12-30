@@ -732,7 +732,7 @@ class LegacyBaselineTests {
 
     @Test
     void draftHasNoOrphanRulesAndPersistsWithSubscription() throws Exception {
-        var draft = ObjectUtil.clone(series).setId("new-series").setSourceId(null).setFormBatch(null).setOva(null)
+        var draft = ObjectUtil.clone(series).setId("new-series").setSourceId(null).setFormBatch(null).setOva(null).setScore(null)
                 .setTitle("Draft Orbit").setNotDownload(List.of()).setEpisodeBans(List.of(12.5));
         var item = rows(preview(draft, null)).get(0);
         draft.setTorrentBans(List.of(new TorrentBan(item.getInfoHash().toUpperCase(), List.of(item.getTorrent()))));
@@ -744,6 +744,8 @@ class LegacyBaselineTests {
         AniUtil.load();
         var saved = AniUtil.ANI_LIST.stream().filter(a -> draft.getId().equals(a.getId())).findFirst().orElseThrow();
         assertFalse(saved.getOva());
+        assertEquals(0.0, draft.getScore());
+        assertEquals(0.0, saved.getScore());
         assertNotEquals("new-series", saved.getId());
         assertEquals(item.getInfoHash(), saved.getTorrentBans().get(0).infoHash());
         assertEquals(List.of(12.5), saved.getEpisodeBans());
