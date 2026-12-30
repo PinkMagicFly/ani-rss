@@ -126,6 +126,7 @@ public record CleanupJournal(StateStore store) {
                     request.identity, request.destination);
             if (matches.size() != 1) throw new IllegalArgumentException("逐文件确认对象不匹配");
             FileRow file = matches.get(0);
+            DeletionGate.check(file.subscription);
             switch (request.action) {
                 case "CONFIRM_UPLOADED" -> {
                     if (update(db, """

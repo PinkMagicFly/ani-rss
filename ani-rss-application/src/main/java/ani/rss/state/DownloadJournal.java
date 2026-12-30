@@ -50,6 +50,7 @@ public final class DownloadJournal {
 
     public static Reason latest(Ani snapshot, Item item) {
         synchronized (AniUtil.class) {
+            if (DeletionGate.blocked(snapshot.getId()) || DeletionGate.blocked(TorrentIdentity.hash(item.getInfoHash()))) return Reason.STALE;
             if (!"qBittorrent".equals(ConfigUtil.CONFIG.getDownloadToolType())) return Reason.DISABLED;
             Ani current = AniUtil.ANI_LIST.stream().filter(a -> a.getId().equals(snapshot.getId())).findFirst().orElse(null);
             if (current == null || stale(current, snapshot, item)) return Reason.STALE;

@@ -18,7 +18,7 @@ async function restore() {
   if (!selected || busy.value) return
   busy.value = true
   try {
-    await ElMessageBox.confirm('将覆盖现有设置、订阅和下载记录，未保存的编辑也会丢失。', '确认导入备份？',
+    await ElMessageBox.confirm(`备份文件 ${selected.name}（文件修改时间 ${new Date(selected.lastModified).toLocaleString()}）。请核对备份时间点。导入会覆盖现有设置、订阅和任务，可能恢复已删除的记录，未保存的编辑也会丢失。`, '确认导入备份？',
         {type: 'warning', confirmButtonText: '确认导入'})
     const result = await importConfig(selected)
     if (result.code !== 200) return ElMessage.error('导入失败，请检查备份和版本')

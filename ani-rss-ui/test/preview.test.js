@@ -451,3 +451,56 @@ test('蜜柑选组后可补两条链接，保留字幕组规则', async () => {
   assert.equal(view.ani.value.tmdbUrl,'https://tmdb.org/tv/1')
   assert.deepEqual([...view.ani.value.match],['{{Orbit}}:1080'])
 })
+
+const deletionPlan = {ids:['one'], confirmation:'ok', conflicts:[], protectedFiles:[]}
+function deletion(http) {
+  return setup('Del', {}, {
+    pendingDeletion: async () => ({data:{ids:[], retired:[]}}),
+    previewDeletion: async () => ({data:deletionPlan}),
+    ...http
+  }, () => {})
+}
+
+test('取消永久删除只预览，清除确认凭据', async () => {
+  let called = 0
+  const view = await deletion({deleteAni: () => called++})
+  await view.show([{id:'one', title:'A'}])
+  assert.ok(view.canConfirm.value)
+  view.cancel()
+  await view.confirm()
+  assert.equal(called, 0)
+  assert.equal(view.plan.value, null)
+})
+test('共享任务冲突禁止提交', async () => {
+  const view = await deletion({previewDeletion:async () => ({data:{...deletionPlan,conflicts:['共享']}})})
+  await view.show([{id:'one', title:'A'}])
+  assert.equal(view.canConfirm.value, false)
+})
+test('批删绑定清单，连续点击只提交一次，失败不展示完成', async () => {
+  const calls = []
+  const view = await deletion({
+    previewDeletion:async ids => ({data:{...deletionPlan,ids}}),
+    deleteAni: async (ids,token,resume) => {
+      calls.push([[...ids],token,resume])
+      return {data:[{status:'RETRY'}]}
+    }
+  })
+  await view.show([{id:'one',title:'A'}, {id:'two',title:'B'}])
+  await Promise.all([view.confirm(),view.confirm()])
+  assert.deepEqual(calls,[[['one','two'],'ok',false]])
+  assert.equal(view.results.value[0].status,'RETRY')
+  assert.ok(view.visible.value)
+})
+test('续办严格使用服务端未完成清单', async () => {
+  let sent
+  const view = await deletion({
+    pendingDeletion:async () => ({data:{ids:['old'],phase:'FILES',confirmation:'previous'}}),
+    deleteAni:async (ids,token,resume) => {
+      sent = [[...ids],token,resume]
+      return {data:[{status:'BLOCKED'}]}
+    }
+  })
+  await view.show([{id:'new',title:'A'}])
+  await view.confirm()
+  assert.deepEqual(sent,[['old'],'previous',true])
+})

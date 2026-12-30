@@ -44,12 +44,14 @@ public class FileCleanupTask implements BaseTask {
 
     public void run(CleanupJournal journal, Clock clock, AtomicBoolean loop) throws SQLException {
         long now = clock.millis();
+        long epoch = DeletionGate.generation();
         var files = journal.due(now);
         if (files.isEmpty()) return;
         Boolean loggedIn = null;
         for (FileRow row : files) {
             if (!loop.get()) return;
-            try {
+            try (var lease = DeletionGate.enter(row.subscription())) {
+                if (lease == null || epoch != DeletionGate.generation()) continue;
                 Path source = path(row);
                 if (row.interrupted() && !check(source, row, false)) {
                     finish(journal, row, clock, false);

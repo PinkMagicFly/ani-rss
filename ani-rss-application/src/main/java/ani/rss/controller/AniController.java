@@ -1,6 +1,9 @@
 package ani.rss.controller;
 
+import ani.rss.state.DeletionGate;
+
 import ani.rss.state.Activity;
+import ani.rss.state.SubscriptionDeletion;
 import ani.rss.commons.GsonStatic;
 import ani.rss.service.EpisodePlan;
 import com.google.gson.JsonObject;
@@ -71,6 +74,7 @@ public class AniController extends BaseController {
                     .setUrl(ani.getUrl().trim());
             AniUtil.verify(ani);
 
+            if (StrUtil.isNotBlank(ani.getFormBatch())) return Result.error("请重新创建订阅草稿");
             if (ani.getUpload() == null) ani.setUpload(ConfigUtil.CONFIG.getUpload());
             if (ani.getMessage() == null) ani.setMessage(true);
             ani.setTracking(null).setRssChecks(Map.of()).setLastRssCheckTime(0L).setLastRssScheduleTriggerTime(0L);
@@ -95,6 +99,7 @@ public class AniController extends BaseController {
                 Config config = ConfigUtil.CONFIG;
                 Boolean replace = config.getReplace();
                 if (replace) {
+                    DeletionGate.check(first.get().getId());
                     DownloadRules.replace(first.get(), ani);
                     next.remove(first.get());
                     log.info("自动替换 {} 第{}季", title, season);
@@ -103,8 +108,12 @@ public class AniController extends BaseController {
                 }
             }
 
-            if (first.isEmpty()) ani.setTracking(new EpisodeTracking().setSeason(season)
-                    .setOva(ani.getOva()).setFirstFeed(true));
+            if (first.isEmpty()) {
+                ani.setId(UUID.fastUUID().toString()).setSourceId(null).setRuleRevision(0L)
+                        .setLastDownloadTime(0L).setCurrentEpisodeNumber(0)
+                        .setTracking(new EpisodeTracking().setSeason(season).setOva(ani.getOva()).setFirstFeed(true));
+                SubscriptionRules.initialize(ani);
+            }
             next.add(ani);
             AniUtil.replaceSubscriptions(next);
             RssTask.wakeUp();
@@ -148,6 +157,7 @@ public class AniController extends BaseController {
             if (first.isEmpty()) {
                 return Result.error("修改失败");
             }
+            DeletionGate.check(ani.getId());
             SubscriptionRules.edit(first.get(), ani);
             if (ani.getTotalEpisodeNumberLocked() == null)
                 ani.setTotalEpisodeNumberLocked(first.get().getTotalEpisodeNumberLocked());
@@ -174,121 +184,88 @@ public class AniController extends BaseController {
             }
             if (Boolean.parseBoolean(move)) {
                 Ani get = previous;
+                long epoch = DeletionGate.generation();
                 Activity.submit(() -> {
-                    String downloadPath = downloadService.getDownloadPath(get);
-                    String newDownloadPath = downloadService.getDownloadPath(ani);
-                    Boolean login = TorrentUtil.login();
-                    List<TorrentsInfo> torrentsInfos = new ArrayList<>();
-                    if (login) {
-                        torrentsInfos = TorrentUtil.getTorrentsInfos();
-                    }
-                    if (downloadPath.equals(newDownloadPath)) {
-                        // 位置未发生改变
-                        return;
-                    }
-
-                    File downloadPathFile = new File(downloadPath);
-
-                    for (TorrentsInfo torrentsInfo : torrentsInfos) {
-                        String downloadDir = torrentsInfo.getDownloadDir();
-                        if (!downloadDir.equals(downloadPath)) {
-                            // 旧位置不相同
-                            continue;
-                        }
-                        // 修改保存位置
-                        TorrentUtil.setSavePath(torrentsInfo, newDownloadPath);
-                    }
-                    if (!downloadPathFile.exists()) {
-                        return;
-                    }
-                    if (downloadPathFile.isFile()) {
-                        return;
-                    }
-                    if (!torrentsInfos.isEmpty()) {
-                        ThreadUtil.sleep(3000);
-                    }
-                    try {
-                        FileUtil.mkdir(newDownloadPath);
-                        File[] files = FileUtils.listFiles(downloadPath);
-                        for (File oldFile : files) {
-                            log.info("移动文件 {} ==> {}", oldFile, newDownloadPath);
-                            FileUtil.move(oldFile, new File(newDownloadPath), true);
-                        }
-                        FileUtil.del(downloadPath);
-                        clearService.clearParentFile(downloadPath);
-                    } catch (Exception e) {
-                        log.error(ExceptionUtils.getMessage(e), e);
+                    try (var lease = DeletionGate.enter(ani.getId())) {
+                        if (lease == null || epoch != DeletionGate.generation()) return;
+                        moveFiles(get, ani);
                     }
                 });
             }
             RssTask.wakeUp();
-
-            log.info("修改订阅 {} {}", ani.getTitle(), ani.getId());
             return Result.success("修改成功");
         }
     }
 
-    @Auth
-    @Operation(summary = "删除订阅")
-    @PostMapping("/deleteAni")
-    public Result<Void> deleteAni(@RequestBody List<String> ids,
-                                  @RequestParam("deleteFiles") Boolean deleteFiles) {
-        synchronized (AniUtil.class) {
-            Assert.notEmpty(ids, "未选择订阅");
-            List<Ani> anis = AniUtil.ANI_LIST.stream()
-                    .filter(it -> ids.contains(it.getId()))
-                    .toList();
-            if (anis.isEmpty()) {
-                return Result.error("删除失败");
-            }
-            List<Ani> next = new ArrayList<>(AniUtil.ANI_LIST);
-            next.removeAll(anis);
-            AniUtil.replaceSubscriptions(next);
-            RssTask.wakeUp();
-            Activity.submit(() -> {
-                for (Ani ani : anis) {
-                    synchronized (LocalFiles.class) {
-                        File torrentDir = TorrentUtil.getTorrentDir(ani);
-                        FileUtil.del(torrentDir);
-                        clearService.clearParentFile(torrentDir);
-                    }
-                    log.info("删除订阅 {} {}", ani.getTitle(), ani.getId());
-                }
-                if (!deleteFiles) {
-                    // 不删除本地文件
-                    return;
-                }
-
-                List<File> files = anis
-                        .stream()
-                        .map(ani -> downloadService.getDownloadPath(ani))
-                        .map(File::new)
-                        .toList();
-
-                Boolean login = TorrentUtil.login();
-                List<TorrentsInfo> torrentsInfos = new ArrayList<>();
-                if (login) {
-                    torrentsInfos = TorrentUtil.getTorrentsInfos();
-                }
-                for (File file : files) {
-                    String path = FileUtils.getAbsolutePath(file);
-                    for (TorrentsInfo torrentsInfo : torrentsInfos) {
-                        String downloadDir = torrentsInfo.getDownloadDir();
-                        if (downloadDir.equals(path)) {
-                            TorrentUtil.delete(torrentsInfo, true, true);
-                        }
-                    }
-                    if (!file.exists()) {
-                        continue;
-                    }
-                    ThreadUtil.sleep(3000);
-                    log.info("删除 {}", file);
-                    FileUtil.del(file);
-                    clearService.clearParentFile(file);
-                }
-            });
-            return Result.success("删除订阅成功");
+    private void moveFiles(Ani get, Ani ani) {
+        String downloadPath = downloadService.getDownloadPath(get);
+        String newDownloadPath = downloadService.getDownloadPath(ani);
+        Boolean login = TorrentUtil.login();
+        List<TorrentsInfo> torrentsInfos = new ArrayList<>();
+        if (login) {
+            torrentsInfos = TorrentUtil.getTorrentsInfos();
         }
+        if (downloadPath.equals(newDownloadPath)) {
+            // 位置未发生改变
+            return;
+        }
+
+        File downloadPathFile = new File(downloadPath);
+
+        for (TorrentsInfo torrentsInfo : torrentsInfos) {
+            String downloadDir = torrentsInfo.getDownloadDir();
+            if (!downloadDir.equals(downloadPath)) {
+                // 旧位置不相同
+                continue;
+            }
+            // 修改保存位置
+            TorrentUtil.setSavePath(torrentsInfo, newDownloadPath);
+        }
+        if (!downloadPathFile.exists()) {
+            return;
+        }
+        if (downloadPathFile.isFile()) {
+            return;
+        }
+        if (!torrentsInfos.isEmpty()) {
+            ThreadUtil.sleep(3000);
+        }
+        try {
+            FileUtil.mkdir(newDownloadPath);
+            File[] files = FileUtils.listFiles(downloadPath);
+            for (File oldFile : files) {
+                log.info("移动文件 {} ==> {}", oldFile, newDownloadPath);
+                FileUtil.move(oldFile, new File(newDownloadPath), true);
+            }
+            FileUtil.del(downloadPath);
+            clearService.clearParentFile(downloadPath);
+        } catch (Exception e) {
+            log.error(ExceptionUtils.getMessage(e), e);
+        }
+    }
+
+    @Auth
+    @PostMapping("/previewDeletion")
+    public Result<SubscriptionDeletion.Preview> previewDeletion(@RequestBody Set<String> ids) {
+        return Result.success(SubscriptionDeletion.live().preview(ids));
+    }
+
+    @Auth
+    @PostMapping("/pendingDeletion")
+    public Result<SubscriptionDeletion.Pending> pendingDeletion() throws java.io.IOException {
+        return Result.success(SubscriptionDeletion.live().pending());
+    }
+
+    @Auth
+    @Operation(summary = "按已确认清单永久删除")
+    @PostMapping("/deleteAni")
+    public Result<List<SubscriptionDeletion.Outcome>> deleteAni(@RequestBody Set<String> ids,
+            @RequestParam(value="deleteFiles", required=false) Boolean deleteFiles,
+            @org.springframework.web.bind.annotation.RequestHeader(value="X-Confirm-Deletion", required=false) String token,
+            @RequestParam(value="resume", defaultValue="false") boolean resume) {
+        if (ids.isEmpty() || !Boolean.TRUE.equals(deleteFiles) || StrUtil.isBlank(token))
+            return Result.error("请刷新页面，重新预览并明确确认永久删除");
+        return Result.success(SubscriptionDeletion.live().confirm(ids, token, resume));
     }
 
     @Auth
@@ -376,16 +353,13 @@ public class AniController extends BaseController {
                 if (!ids.contains(id)) {
                     continue;
                 }
-                BgmInfo bgmInfo;
-                try {
-                    bgmInfo = BgmUtil.getBgmInfo(ani);
+                try (var lease = DeletionGate.enter(id)) {
+                    if (lease == null || !AniUtil.ANI_LIST.contains(ani)) continue;
+                    BgmInfo bgmInfo = BgmUtil.getBgmInfo(ani);
+                    if (aniService.updateTotalEpisodeNumber(ani, bgmInfo, force)) count++;
                 } catch (Exception e) {
                     log.warn("{} Bangumi 资料更新失败，保留原值，请手动核对", ani.getTitle());
                     continue;
-                }
-                Boolean b = aniService.updateTotalEpisodeNumber(ani, bgmInfo, force);
-                if (b) {
-                    count++;
                 }
             }
             AniUtil.sync();
@@ -401,7 +375,7 @@ public class AniController extends BaseController {
         Assert.notEmpty(ids, "未选择订阅");
         synchronized (AniUtil.class) {
             for (Ani ani : AniUtil.ANI_LIST) {
-                if (ids.contains(ani.getId())) ani.setEnable(value);
+                if (ids.contains(ani.getId()) && !DeletionGate.blocked(ani.getId())) ani.setEnable(value);
             }
             AniUtil.sync();
         }
@@ -498,6 +472,7 @@ public class AniController extends BaseController {
     @PostMapping("/importAni")
     public Result<Void> importAni(@RequestBody ImportAniDataDTO dto) {
         synchronized (AniUtil.class) {
+            if (!DeletionGate.frozen().isEmpty()) return Result.error("请先续办删除");
             List<Ani> aniList = dto.getAniList();
             if (aniList.isEmpty()) {
                 return Result.error("导入列表为空");
@@ -534,10 +509,8 @@ public class AniController extends BaseController {
                 }
 
                 log.info("存在冲突，已替换 {} 第{}季", title, season);
-                String image = ani.getImage();
-                String cover = AniUtil.saveJpg(image);
-                ani.setCover(cover);
-
+                DeletionGate.check(first.get().getId());
+                ani.setCover(AniUtil.saveJpg(ani.getImage()));
                 SubscriptionRules.preserve(first.get(), ani);
                 if (ani.getTotalEpisodeNumberLocked() == null)
                     ani.setTotalEpisodeNumberLocked(first.get().getTotalEpisodeNumberLocked());
@@ -559,10 +532,14 @@ public class AniController extends BaseController {
     @Operation(summary = "刷新封面")
     @PostMapping("/refreshCover")
     public Result<String> refreshCover(@RequestBody Ani ani) {
-        String s = AniUtil.saveJpg(ani.getImage(), true);
-        if ("cover.png".equals(s) && StrUtil.isNotBlank(ani.getCover()))
-            return Result.error("封面刷新失败，保留原图，请手动核对");
-        return Result.success(r -> r.setData(s));
+        try (var reservation = DeletionGate.enter(ani.getId())) {
+            if (reservation == null) return Result.error("正在删除");
+            if (ani.getFormBatch() != null) DownloadRules.current(ani.getId());
+            String s = AniUtil.saveJpg(ani.getImage(), true);
+            if ("cover.png".equals(s) && StrUtil.isNotBlank(ani.getCover()))
+                return Result.error("封面刷新失败，保留原图，请手动核对");
+            return Result.success(r -> r.setData(s));
+        }
     }
 
 }

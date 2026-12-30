@@ -53,7 +53,7 @@ public final class LocalFiles {
         }
     }
 
-    private static void force(Path path) throws IOException {
+    static void force(Path path) throws IOException {
         try (FileChannel channel = FileChannel.open(path, Files.isDirectory(path) ? READ : WRITE)) {
             channel.force(true);
         }
@@ -81,6 +81,7 @@ public final class LocalFiles {
         synchronized (LocalFiles.class) {
             try {
                 ensureWritable(config.getBatchId());
+                checkDeletion();
                 checkBatch(root.resolve(CONFIG), config.getBatchId());
                 atomicWrite(root.resolve(CONFIG), configJson(config));
             } catch (IOException e) {
@@ -108,7 +109,7 @@ public final class LocalFiles {
                 }
                 for (JsonElement item : old.getAsJsonArray("subscriptions")) {
                     String id = item.getAsJsonObject().get("id").getAsString();
-                    if (!active.containsKey(id)) retired.add(id);
+                    if (!active.containsKey(id)) throw new IOException("移除订阅需要明确确认");
                     else if (active.get(id) < item.getAsJsonObject().get("ruleRevision").getAsLong()) {
                         throw new IOException("禁止覆盖新版本订阅规则");
                     }
@@ -118,6 +119,11 @@ public final class LocalFiles {
                 throw new UncheckedIOException(e);
             }
         }
+    }
+
+    private void checkDeletion() throws IOException {
+        if (!Files.notExists(root.resolve(SubscriptionDeletion.JOURNAL)))
+            throw new IOException("请先续办删除");
     }
 
     private Path staging() throws IOException {
@@ -210,6 +216,16 @@ public final class LocalFiles {
     }
 
     public String restore(InputStream input, Runtime runtime) throws Exception {
+        DeletionGate.startImport();
+        try {
+            return restoreBatch(input, runtime);
+        } finally {
+            DeletionGate.finishImport();
+        }
+    }
+
+    private String restoreBatch(InputStream input, Runtime runtime) throws Exception {
+        checkDeletion();
         Path stage = staging();
         Set<String> report = new LinkedHashSet<>();
         try {
@@ -219,6 +235,7 @@ public final class LocalFiles {
             try {
                 synchronized (LocalFiles.class) {
                     if (Files.exists(root.resolve(JOURNAL))) throw new IOException("存在未恢复的切换日志");
+                    checkDeletion();
                     RenameCacheUtil.close();
                     install(stage, MEMBERS, runtime);
                 }
@@ -309,6 +326,7 @@ public final class LocalFiles {
         synchronized (LocalFiles.class) {
             synchronized (RenameCacheUtil.class) {
                 try {
+                    checkDeletion();
                     Archive.snapshot(root, output);
                 } catch (SQLException e) {
                     throw new IOException("备份数据库失败", e);

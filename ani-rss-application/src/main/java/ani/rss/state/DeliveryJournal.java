@@ -136,16 +136,23 @@ public final class DeliveryJournal {
         if (kind != Kind.COPY && kind != Kind.MESSAGE) throw new IllegalArgumentException();
         return store.transaction(db -> {
             StateStore.recover(db, now);
+            String exclusion = "";
+            if (!DeletionGate.frozen().isEmpty()) {
+                update(db, "CREATE TEMP TABLE frozen(id TEXT PRIMARY KEY)");
+                for (String key : DeletionGate.frozen()) update(db, "INSERT INTO frozen VALUES(?)", key);
+                exclusion = " AND episode_id NOT IN (SELECT id FROM episode WHERE subscription_id IN frozen)";
+            }
             String token = UUID.randomUUID().toString();
             try (var stmt = prepare(db, """
                     UPDATE work SET token=?,lease_until=?,claimed_at=?,
                         attempts=attempts+(status='READY'),
                         status=CASE WHEN status='READY' THEN 'CLAIMED' ELSE status END
                     WHERE id=(SELECT id FROM work WHERE kind=? AND next_run<=?
+                      %s
                       AND (kind='MESSAGE' OR candidate_id IS NOT NULL) AND evidence IS NOT NULL
                       AND (status='READY' OR (kind='COPY' AND status='ACCEPTED' AND coalesce(lease_until,0)<=?))
                       ORDER BY CASE WHEN next_run=0 THEN ? ELSE next_run END,id LIMIT 1) RETURNING id
-                    """, token, now + 120_000, now, kind.name(), now, now, now); var row = stmt.executeQuery()) {
+                    """.formatted(exclusion), token, now + 120_000, now, kind.name(), now, now, now); var row = stmt.executeQuery()) {
                 if (!row.next()) return Optional.empty();
             }
             try (var stmt = prepare(db, """
@@ -298,7 +305,7 @@ public final class DeliveryJournal {
         return store.transaction(db -> {
             int count = 0;
             for (Row row : rows(db, hash, job, false)) {
-                if (!action.equals(row.action)) continue;
+                if (DeletionGate.blocked(row.subscription) || !action.equals(row.action)) continue;
                 boolean query = "continueUpload".equals(action);
                 if (query) {
                     try (var stmt = prepare(db, "SELECT evidence FROM work WHERE id=?", row.id); var rs = stmt.executeQuery()) {

@@ -109,7 +109,7 @@ async function run(submit) {
 }
 async function resume(task) {
   if (locked.value || props.mode !== 'NORMAL' || !permitted(task)) return
-  await run(() => http[task.action](task.hash, task.id))
+  await run(() => http[task.action](task.hash, task.id, task.subscription))
 }
 
 async function decide(task, action) {

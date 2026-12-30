@@ -682,7 +682,8 @@ class LegacyBaselineTests {
                     });
             spring.when(() -> SpringUtil.getBean(DownloadService.class)).thenReturn(downloads);
             assertEquals(200, controller.addAni(draft).getCode());
-            assertEquals(200, controller.refreshAni(new IdDTO().setId("added")).getCode());
+            assertNotEquals("added", draft.getId());
+            assertEquals(200, controller.refreshAni(new IdDTO().setId(draft.getId())).getCode());
             assertEquals(200, controller.refreshAll().getCode());
             draft.setRssChecks(Map.of()).setLastRssCheckTime(0L);
             RssTask.download(new AtomicBoolean(true));
@@ -741,7 +742,7 @@ class LegacyBaselineTests {
             assertEquals(200, new AniController().addAni(draft).getCode());
         }
         AniUtil.load();
-        var saved = AniUtil.ANI_LIST.stream().filter(a -> "new-series".equals(a.getId())).findFirst().orElseThrow();
+        var saved = AniUtil.ANI_LIST.stream().filter(a -> draft.getId().equals(a.getId())).findFirst().orElseThrow();
         assertEquals(item.getInfoHash(), saved.getTorrentBans().get(0).infoHash());
         assertEquals(List.of(12.5), saved.getEpisodeBans());
         assertTrue(AniUtil.ANI_LIST.get(0).getTorrentBans().isEmpty());

@@ -31,6 +31,7 @@ public class Runner implements ApplicationRunner {
         RecoveryMode mode = RecoveryMode.read(ConfigUtil.getConfigDir().toPath());
         LocalFiles.live().startup();
         ConfigUtil.load();
+        ani.rss.state.SubscriptionDeletion.live().recover(mode == RecoveryMode.NORMAL);
         if (mode == RecoveryMode.NORMAL) ConfigUtil.backup();
         taskService.start(mode);
         RecoveryMode.setCurrent(mode);

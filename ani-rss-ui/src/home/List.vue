@@ -4,7 +4,7 @@
   <Edit ref="refEdit"/>
   <PlayList ref="playList"/>
   <Cover ref="refCover"/>
-  <Del ref="refDel"/>
+  <Del ref="refDel" :status="!restricted"/>
   <div class="list-container" v-loading="loading">
     <el-scrollbar class="hide-scrollbar">
       <div class="list-content">

@@ -2,8 +2,8 @@ import {ElMessage} from "element-plus";
 import {safeText} from "./logs.js"
 import {authorization} from "@/js/global.js";
 
-let post = async (url, body) => {
-    return await fetch_(url, 'POST', body);
+let post = async (url, body, headers) => {
+    return await fetch_(url, 'POST', body, headers);
 }
 
 let get = async (url) => {
@@ -18,8 +18,8 @@ let put = async (url, body) => {
     return await fetch_(url, 'PUT', body);
 }
 
-let fetch_ = async (url, method, body) => {
-    let headers = {}
+let fetch_ = async (url, method, body, extra) => {
+    let headers = {...extra}
     if (authorization.value) {
         headers['Authorization'] = authorization.value
     }

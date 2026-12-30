@@ -1,5 +1,7 @@
 package ani.rss.service;
 
+import ani.rss.state.DeletionGate;
+
 import ani.rss.download.QbSnapshot;
 import ani.rss.download.qBittorrent;
 import ani.rss.state.SeedingJournal;
@@ -64,7 +66,9 @@ public final class SeedingManager {
     public void recover() throws SQLException { recover(null); }
 
     public void recover(Long copy) throws SQLException {
-        for (Entry entry : journal.entries(copy)) {
+        long epoch = DeletionGate.generation();
+        for (Entry entry : journal.entries(copy)) try (var lease = DeletionGate.enter(entry.hash())) {
+            if (lease == null || epoch != DeletionGate.generation()) continue;
             Pause pause = entry.pause();
             if (pause == null || pause.phase() == RELEASED || pause.phase() == REVIEW) continue;
             if (pause.phase() != OWNED) {

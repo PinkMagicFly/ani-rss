@@ -39,13 +39,10 @@ export let setAni = (move, ani) => api.post(`api/setAni?move=${move}`, ani)
 
 export const downloadRules = request => api.post('api/downloadRules', request)
 
-/**
- * 删除订阅
- * @param deleteFiles 同时删除本地文件
- * @param ids ids
- * @returns {Promise<unknown>}
- */
-export let deleteAni = (deleteFiles, ids) => api.post(`api/deleteAni?deleteFiles=${deleteFiles}`, ids)
+export const previewDeletion = ids => api.post('api/previewDeletion', ids)
+export const pendingDeletion = () => api.post('api/pendingDeletion')
+export const deleteAni = (ids, token, resume) => api.post(
+    'api/deleteAni?deleteFiles=true&resume=' + Boolean(resume), ids, {'X-Confirm-Deletion': token})
 
 /**
  * 关于
@@ -311,9 +308,9 @@ export let importConfig = (file) => {
 }
 
 export const deliveryTasks = () => api.post('api/deliveryTasks')
-export const retryUpload = (hash, id) => api.post(`api/retryUpload?hash=${encodeURIComponent(hash)}&id=${id}`)
-export const continueUpload = (hash, id) => api.post(`api/continueUpload?hash=${encodeURIComponent(hash)}&id=${id}`)
-export const resendMessage = (hash, id) => api.post(`api/resendMessage?id=${id}${hash ? "&hash=" + encodeURIComponent(hash) : ""}`)
+export const retryUpload = (hash, id, owner) => api.post(`api/retryUpload?hash=${encodeURIComponent(hash)}&id=${id}`, null, {'X-Subscription-Id': owner})
+export const continueUpload = (hash, id, owner) => api.post(`api/continueUpload?hash=${encodeURIComponent(hash)}&id=${id}`, null, {'X-Subscription-Id': owner})
+export const resendMessage = (hash, id, owner) => api.post(`api/resendMessage?id=${id}${hash ? "&hash=" + encodeURIComponent(hash) : ""}`, null, {'X-Subscription-Id': owner})
 
 export const episodeProgress = request => api.post(
     request.action === 'PREVIEW' ? 'api/episodeProgress' : 'api/episodeAction', request)

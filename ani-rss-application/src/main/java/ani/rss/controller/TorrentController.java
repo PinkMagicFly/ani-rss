@@ -1,5 +1,7 @@
 package ani.rss.controller;
 
+import ani.rss.state.DeletionGate;
+
 import ani.rss.state.LocalFiles;
 import ani.rss.annotation.Auth;
 import ani.rss.commons.FileUtils;
@@ -40,6 +42,8 @@ public class TorrentController extends BaseController {
         List<String> hashList = StrUtil.split(hash, ",", true, true);
         Ani ani = first.get();
         synchronized (LocalFiles.class) {
+            DeletionGate.check(id);
+            if (!AniUtil.ANI_LIST.contains(ani)) return Result.error("订阅已变化");
             File torrentDir = TorrentUtil.getTorrentDir(ani);
             File[] files = FileUtils.listFiles(torrentDir);
             for (File file : files) {
@@ -81,12 +85,14 @@ public class TorrentController extends BaseController {
     }
 
     private Result<Void> resume(String action, String hash, Long id) throws SQLException {
-        var journal = new DeliveryJournal(DownloadJournal.store());
-        long now = System.currentTimeMillis();
-        int count = 0;
-        if (id != null) count = journal.resume(action, hash, id, now);
-        else for (String value : StrUtil.split(hash, ",", true, true))
-            count += journal.resume(action, value, null, now);
-        return count == 0 ? Result.error("没有符合条件的任务") : Result.success("已加入队列");
+        String owner = ani.rss.entity.Global.REQUEST.get().getHeader("X-Subscription-Id");
+        synchronized (LocalFiles.class) {
+            var journal = new DeliveryJournal(DownloadJournal.store());
+            if (id == null || owner == null || journal.tasks().stream()
+                    .noneMatch(row -> row.id() == id && owner.equals(row.subscription())))
+                return Result.error("任务已变化，请刷新");
+            int count = journal.resume(action, hash, id, System.currentTimeMillis());
+            return count == 0 ? Result.error("没有符合条件的任务") : Result.success("已加入队列");
+        }
     }
 }

@@ -1,5 +1,7 @@
 package ani.rss.util.other;
 
+import ani.rss.state.DeletionGate;
+
 import ani.rss.state.LocalFiles;
 import ani.rss.state.DownloadJournal;
 import ani.rss.state.TorrentIdentity;
@@ -43,6 +45,8 @@ public class TorrentUtil {
     private record Listing(String batch, BaseDownload downloader, List<Observed> rows) {}
     private static volatile Listing listing;
 
+    public static void invalidate() { listing = null; }
+
     // Reuse the last normal qB scan. Progress views never log in or start a scan.
     public static List<Observed> observed() {
         Listing snapshot = listing;
@@ -59,10 +63,16 @@ public class TorrentUtil {
         ThreadUtil.sleep(1000);
         BaseDownload downloader = DOWNLOAD;
         if (downloader == null) return List.of();
-        var torrents = downloader.getTorrentsInfos();
+        long epoch = DeletionGate.generation();
+        var torrents = downloader.getTorrentsInfos().stream().filter(t -> !DeletionGate.blocked(t.getHash())).toList();
+        if (epoch != DeletionGate.generation()) return List.of();
         listing = new Listing(ConfigUtil.CONFIG.getBatchId(), downloader, torrents.stream()
                 .map(t -> new Observed(t.getHash(), t.getName(), t.getDownloadDir(),
                         t.getSize() != null && t.getSize() > 0 && Objects.equals(t.getSize(), t.getCompleted()))).toList());
+        if (epoch != DeletionGate.generation()) {
+            invalidate();
+            return List.of();
+        }
         return torrents;
     }
 
@@ -148,6 +158,7 @@ public class TorrentUtil {
 
     public static void touchEpisodeMarker(Ani ani, Item item) {
         synchronized (LocalFiles.class) {
+            if (DeletionGate.blocked(ani.getId())) return;
             File marker = getEpisodeMarker(ani, item);
             if (Objects.isNull(marker)) {
                 return;

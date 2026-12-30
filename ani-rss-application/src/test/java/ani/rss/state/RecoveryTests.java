@@ -397,10 +397,11 @@ class RecoveryTests {
         }
         var batch = batch();
         batch.subscriptions().remove(2);
-        files.saveSubscriptions(batch.config().getBatchId(), batch.subscriptions());
+        assertThrows(UncheckedIOException.class, () ->
+                files.saveSubscriptions(batch.config().getBatchId(), batch.subscriptions()));
         files.startup();
-        assertTrue(batch().retired().contains("sample-late"));
-        assertEquals(2, batch().subscriptions().size());
+        assertTrue(batch().retired().isEmpty());
+        assertEquals(3, batch().subscriptions().size());
     }
 
     private byte[] withDatabase(byte[] db) throws Exception {

@@ -75,6 +75,9 @@ async function check(browser, width) {
     requests.push(key)
     const json = (data, code = 200) => route.fulfill({json: {code, message: code === 200 ? '成功' : '保存失败', t: Date.now(), data}})
     switch (key) {
+      case 'pendingDeletion': return json({ids:[],retired:[]})
+      case 'previewDeletion': return json({ids:request.postDataJSON(),tasks:2,files:6,bytes:1073741824,
+        risk:3,conflicts:[],protectedFiles:['/downloads/Orbit/control.mkv'],confirmation:'example'})
       case 'recoveryMode': return json(mode)
       case 'login': return json('fixture-session')
       case 'testIpWhitelist': return json(null, 400)
@@ -160,6 +163,13 @@ async function check(browser, width) {
     await button('登录').click()
     await button('编辑').waitFor()
     await shot('subscriptions')
+    await button('删除').click()
+    await page.getByText(/2 个 qB 任务/).waitFor()
+    assert.ok(await button('确认永久删除').isEnabled())
+    await shot('deletion')
+    await button('取消').click()
+    await page.waitForTimeout(380)
+    assert.ok(!requests.includes('deleteAni'))
     // A short, silent browser-generated fixture exercises the native player without a network server.
     video = Buffer.from(await page.evaluate(async () => {
       const canvas = document.createElement('canvas')

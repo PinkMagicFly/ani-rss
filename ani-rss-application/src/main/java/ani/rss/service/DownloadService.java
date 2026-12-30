@@ -1,5 +1,7 @@
 package ani.rss.service;
 
+import ani.rss.state.DeletionGate;
+
 import ani.rss.state.Activity;
 import ani.rss.state.DownloadRules;
 import ani.rss.state.SubscriptionRules;
@@ -74,47 +76,50 @@ public class DownloadService {
 
     /** The live subscription owns its check lock. Never hold the settings lock for feed I/O. */
     public DownloadAniResult downloadAni(RssSchedule.Request request, BooleanSupplier login) {
-        Ani ani = request.ani();
-        synchronized (ani) {
-            List<RssSchedule.Source> due;
-            Ani snapshot;
-            synchronized (AniUtil.class) {
-                if (!active(ani)) return new DownloadAniResult(List.of(), 0, 0, null);
-                due = RssSchedule.due(request, ConfigUtil.CONFIG, clock.millis());
-                if (due.isEmpty()) return new DownloadAniResult(List.of(), 0, 0, null);
-                snapshot = ObjectUtil.clone(ani);
-            }
-
-            boolean stopEnabled = Boolean.TRUE.equals(ConfigUtil.CONFIG.getAutoDisabled())
-                    && Objects.requireNonNullElse(snapshot.getTotalEpisodeNumber(), 0) > 0;
-            EpisodePlan.Local local = stopEnabled ? EpisodePlan.snapshot(snapshot, this) : null;
-            if (stopEnabled && new EpisodePlan(snapshot, local, null, clock.millis()).view().stopped()) {
-                ani.setCompletionCheck(clock.millis() + RssSchedule.interval(ConfigUtil.CONFIG));
-                return new DownloadAniResult(List.of(), 0, 0, null);
-            }
-            ani.setCompletionCheck(0);
-            List<SourceResult> results = new ArrayList<>();
-            for (var source : due) {
+        try (var reservation = DeletionGate.enter(request.ani().getId())) {
+            if (reservation == null) return new DownloadAniResult(List.of(), 0, 0, null);
+            Ani ani = request.ani();
+            synchronized (ani) {
+                List<RssSchedule.Source> due;
+                Ani snapshot;
                 synchronized (AniUtil.class) {
-                    if (!active(ani)) break;
-                    if (source.backup() != null && !Boolean.TRUE.equals(ConfigUtil.CONFIG.getStandbyRss())) continue;
+                    if (!active(ani)) return new DownloadAniResult(List.of(), 0, 0, null);
+                    due = RssSchedule.due(request, ConfigUtil.CONFIG, clock.millis());
+                    if (due.isEmpty()) return new DownloadAniResult(List.of(), 0, 0, null);
+                    snapshot = ObjectUtil.clone(ani);
                 }
-                results.add(fetch(snapshot, source, clock.millis()));
-            }
 
-            Delivery delivery = new Delivery();
-            try {
-                if (results.stream().anyMatch(s -> s.check().error() == null) && active(ani)) {
-                    if (local == null) local = EpisodePlan.snapshot(snapshot, this);
-                    planRound(ani, snapshot, local, results, delivery, login);
+                boolean stopEnabled = Boolean.TRUE.equals(ConfigUtil.CONFIG.getAutoDisabled())
+                        && Objects.requireNonNullElse(snapshot.getTotalEpisodeNumber(), 0) > 0;
+                EpisodePlan.Local local = stopEnabled ? EpisodePlan.snapshot(snapshot, this) : null;
+                if (stopEnabled && new EpisodePlan(snapshot, local, null, clock.millis()).view().stopped()) {
+                    ani.setCompletionCheck(clock.millis() + RssSchedule.interval(ConfigUtil.CONFIG));
+                    return new DownloadAniResult(List.of(), 0, 0, null);
                 }
-            } catch (RuntimeException failure) {
-                delivery.error = "DELIVERY";
-                log.warn("RSS 投递阶段异常 {}", failure.getClass().getSimpleName());
-            } finally {
-                saveChecks(ani, results);
+                ani.setCompletionCheck(0);
+                List<SourceResult> results = new ArrayList<>();
+                for (var source : due) {
+                    synchronized (AniUtil.class) {
+                        if (!active(ani)) break;
+                        if (source.backup() != null && !Boolean.TRUE.equals(ConfigUtil.CONFIG.getStandbyRss())) continue;
+                    }
+                    results.add(fetch(snapshot, source, clock.millis()));
+                }
+
+                Delivery delivery = new Delivery();
+                try {
+                    if (results.stream().anyMatch(s -> s.check().error() == null) && active(ani)) {
+                        if (local == null) local = EpisodePlan.snapshot(snapshot, this);
+                        planRound(ani, snapshot, local, results, delivery, login);
+                    }
+                } catch (RuntimeException failure) {
+                    delivery.error = "DELIVERY";
+                    log.warn("RSS 投递阶段异常 {}", failure.getClass().getSimpleName());
+                } finally {
+                    saveChecks(ani, results);
+                }
+                return report(ani, results, delivery);
             }
-            return report(ani, results, delivery);
         }
     }
 
@@ -187,53 +192,56 @@ public class DownloadService {
                             Set<Double> history, Double number) {}
 
     public EpisodePlan.View progress(Operation op) throws SQLException {
-        Ani live = DownloadRules.current(op.id());
-        synchronized (live) {
-            Ani snapshot;
-            synchronized (AniUtil.class) {
-                snapshot = ObjectUtil.clone(live);
-            }
-            boolean confirm = "CONFIRM".equals(op.action());
-            boolean preview = "PREVIEW".equals(op.action());
-            var plan = EpisodePlan.read(snapshot, this, confirm || preview ? op.range() : null, clock.millis());
-            if (preview) return plan.view();
-            if (!plan.view().revision().equals(op.revision())) throw new IllegalArgumentException("记录有变化，请重新预览");
-            synchronized (AniUtil.class) {
-                if (DownloadRules.current(op.id()) != live || !sameSettings(snapshot, live))
-                    throw new IllegalArgumentException("订阅有变化，请重新预览");
-                if (confirm) {
-                    var old = live.getTracking();
-                    live.setCompletionCheck(0).setTracking(plan.confirmed(Objects.requireNonNullElse(op.history(), Set.of())));
-                    try {
-                        AniUtil.sync();
-                    } catch (RuntimeException failure) {
-                        live.setTracking(old);
-                        throw failure;
+        try (var reservation = DeletionGate.enter(op.id())) {
+            if (reservation == null) throw new IllegalArgumentException("正在删除");
+            Ani live = DownloadRules.current(op.id());
+            synchronized (live) {
+                Ani snapshot;
+                synchronized (AniUtil.class) {
+                    snapshot = ObjectUtil.clone(live);
+                }
+                boolean confirm = "CONFIRM".equals(op.action());
+                boolean preview = "PREVIEW".equals(op.action());
+                var plan = EpisodePlan.read(snapshot, this, confirm || preview ? op.range() : null, clock.millis());
+                if (preview) return plan.view();
+                if (!plan.view().revision().equals(op.revision())) throw new IllegalArgumentException("记录有变化，请重新预览");
+                synchronized (AniUtil.class) {
+                    if (DownloadRules.current(op.id()) != live || !sameSettings(snapshot, live))
+                        throw new IllegalArgumentException("订阅有变化，请重新预览");
+                    if (confirm) {
+                        var old = live.getTracking();
+                        live.setCompletionCheck(0).setTracking(plan.confirmed(Objects.requireNonNullElse(op.history(), Set.of())));
+                        try {
+                            AniUtil.sync();
+                        } catch (RuntimeException failure) {
+                            live.setTracking(old);
+                            throw failure;
+                        }
                     }
                 }
+                if (!confirm) {
+                    if (!active(live) || plan.view().review()) throw new IllegalArgumentException("订阅暂停或范围未确认");
+                    if ("UPLOAD".equals(op.action())) {
+                        var row = regular(plan, op.number());
+                        if (!row.retry() || upload(plan, row, true) == 0) throw new IllegalArgumentException("没有可安全重试的上传");
+                    } else if ("DOWNLOAD".equals(op.action()) || "RUN".equals(op.action())) {
+                        Double number = "DOWNLOAD".equals(op.action()) ? op.number() : null;
+                        if ("DOWNLOAD".equals(op.action()) && !regular(plan, number).selectable())
+                            throw new IllegalArgumentException("该集已跳过或没有可补资源");
+                        Delivery delivery = new Delivery();
+                        deliver(live, plan, delivery, TorrentUtil::login, number);
+                        if (delivery.error != null || !delivery.notAdded.isEmpty())
+                            throw new IllegalStateException("下载未确认，请检查下载器及任务记录");
+                        if (number != null && delivery.added == 0)
+                            throw new IllegalStateException("未新增下载，请检查已有任务、延迟或资源限制");
+                        if (delivery.added > 0) synchronized (AniUtil.class) { AniUtil.sync(); }
+                    } else throw new IllegalArgumentException("未知操作");
+                }
+                synchronized (AniUtil.class) {
+                    snapshot = ObjectUtil.clone(DownloadRules.current(op.id()));
+                }
+                return EpisodePlan.read(snapshot, this, null, clock.millis()).view();
             }
-            if (!confirm) {
-                if (!active(live) || plan.view().review()) throw new IllegalArgumentException("订阅暂停或范围未确认");
-                if ("UPLOAD".equals(op.action())) {
-                    var row = regular(plan, op.number());
-                    if (!row.retry() || upload(plan, row, true) == 0) throw new IllegalArgumentException("没有可安全重试的上传");
-                } else if ("DOWNLOAD".equals(op.action()) || "RUN".equals(op.action())) {
-                    Double number = "DOWNLOAD".equals(op.action()) ? op.number() : null;
-                    if ("DOWNLOAD".equals(op.action()) && !regular(plan, number).selectable())
-                        throw new IllegalArgumentException("该集已跳过或没有可补资源");
-                    Delivery delivery = new Delivery();
-                    deliver(live, plan, delivery, TorrentUtil::login, number);
-                    if (delivery.error != null || !delivery.notAdded.isEmpty())
-                        throw new IllegalStateException("下载未确认，请检查下载器及任务记录");
-                    if (number != null && delivery.added == 0)
-                        throw new IllegalStateException("未新增下载，请检查已有任务、延迟或资源限制");
-                    if (delivery.added > 0) synchronized (AniUtil.class) { AniUtil.sync(); }
-                } else throw new IllegalArgumentException("未知操作");
-            }
-            synchronized (AniUtil.class) {
-                snapshot = ObjectUtil.clone(DownloadRules.current(op.id()));
-            }
-            return EpisodePlan.read(snapshot, this, null, clock.millis()).view();
         }
     }
 
@@ -425,8 +433,15 @@ public class DownloadService {
                 log.warn("开始下载消息登记失败");
             }
         }
-        if (Boolean.TRUE.equals(ConfigUtil.CONFIG.getRename()))
-            Activity.submit(() -> eagerStartAddedTorrent(torrentFile, name));
+        if (Boolean.TRUE.equals(ConfigUtil.CONFIG.getRename())) {
+            String owner = ani.getId();
+            long epoch = DeletionGate.generation();
+            Activity.submit(() -> {
+                try (var lease = DeletionGate.enter(owner)) {
+                    if (lease != null && epoch == DeletionGate.generation()) eagerStartAddedTorrent(torrentFile, name);
+                }
+            });
+        }
         return true;
     }
 

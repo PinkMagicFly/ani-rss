@@ -1,5 +1,7 @@
 package ani.rss.task;
 
+import ani.rss.state.DeletionGate;
+
 import ani.rss.entity.Ani;
 import ani.rss.entity.BgmInfo;
 import ani.rss.entity.Config;
@@ -43,7 +45,8 @@ public class BgmTask implements BaseTask {
             if (!enable || (StrUtil.isBlank(ani.getBgmUrl()) && (StrUtil.isNotBlank(ani.getTmdbUrl()) || !"mikan".equals(ani.getType())))) {
                 continue;
             }
-            try {
+            try (var lease = DeletionGate.enter(ani.getId())) {
+                if (lease == null || !AniUtil.ANI_LIST.contains(ani)) continue;
                 BgmInfo info = BgmUtil.getBgmInfo(ani);
                 Double score = BgmUtil.score(info);
                 if (score != null) ani.setScore(score);

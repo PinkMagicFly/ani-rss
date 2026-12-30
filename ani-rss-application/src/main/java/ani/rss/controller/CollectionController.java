@@ -1,5 +1,8 @@
 package ani.rss.controller;
 
+import ani.rss.state.DeletionGate;
+import ani.rss.state.DownloadRules;
+
 import ani.rss.annotation.Auth;
 import ani.rss.service.DownloadService;
 import ani.rss.state.DownloadJournal;
@@ -63,6 +66,15 @@ public class CollectionController extends BaseController {
             FileUtil.del(tempFile);
         }
         Ani ani = collectionInfo.getAni();
+        try (var lease = DeletionGate.enter(torrentFile.getHexHash().toLowerCase(java.util.Locale.ROOT));
+             var ownerLease = DeletionGate.enter(ani.getId())) {
+            if (lease == null || ownerLease == null) return Result.error("正在删除");
+            if (ani.getFormBatch() != null) DownloadRules.current(ani.getId());
+            return submitCollection(collectionInfo, torrent, torrentFile, ani);
+        }
+    }
+
+    private Result<Void> submitCollection(CollectionInfo collectionInfo, String torrent, TorrentFile torrentFile, Ani ani) throws IOException {
         String title = ani.getTitle();
         String subgroup = ani.getSubgroup();
         String downloadPath = ani.getDownloadPath();
@@ -318,6 +330,7 @@ public class CollectionController extends BaseController {
                         .equals(FileUtils.getAbsolutePath(draft.getDownloadPath()));
             if (!related) continue;
             if (owner != null) throw new IllegalArgumentException("合集归属冲突，请核对");
+            DeletionGate.check(current.getId());
             owner = current;
             if (current.getTorrentBans().stream().anyMatch(b -> TorrentIdentity.hash(b.infoHash()) == null))
                 throw new IllegalArgumentException("存在待核对的种子禁令");

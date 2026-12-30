@@ -31,6 +31,7 @@ public final class DownloadRules {
         synchronized (AniUtil.class) {
             if (request.changes() == null || request.ruleRevision() == null || request.formBatch() == null)
                 throw new IllegalArgumentException("缺少规则批次、修订号或操作列表");
+            DeletionGate.check(request.id());
             Ani current = current(request.id());
             if (!Objects.equals(current.getFormBatch(), request.formBatch()))
                 throw new IllegalArgumentException("配置批次已变更，请重新打开订阅");
