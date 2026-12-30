@@ -1,6 +1,12 @@
-# ani-rss v1.10 候选版本
+# ani-rss v1.11 候选版本
 
-从 [v1.8](BASELINE-v1.8.md) 升级。基线源码提交为 `60fe6c39ec1d9ed6f0e7a66a63ae25ddca4add02`，旧运行镜像记录 Maven 3.0.24、build_info 68cb7f51。精确回退请使用原镜像 ID 和同批旧数据。v1.10 仅验证 linux/amd64 隔离环境。生产单集和晚间链路仍需单独验证。
+从 [v1.8](BASELINE-v1.8.md) 升级。基线源码提交为 `60fe6c39ec1d9ed6f0e7a66a63ae25ddca4add02`，旧运行镜像记录 Maven 3.0.24、build_info 68cb7f51。精确回退请使用原镜像 ID 和同批旧数据。v1.11 仅验证 linux/amd64 隔离环境。生产单集和晚间链路仍需单独验证。
+
+## v1.11 删除订阅
+
+**永久删除包括未上传、未完成、做种中及人工保留的专属媒体。** 仅暂停追番请选择停订。确认框会列出任务、文件、空间估算、上传风险与冲突。需同时升级前后端。单删与批删先确认清单，再同步核对 qB、逐文件清除、处理应用备份和本地记录。网盘文件保持原状。共享冲突和未知外部结果必须先核对。失败后从列表的续办入口继续，勿自行清除待办或从旧快照覆盖。
+
+保留 v1.8、v1.9、v1.10。旧版退役记录只列为待核对。独立快照、宿主日志和历史下载的人工核查范围见[恢复说明](STATE-v1.md)。重新添加会获得新 ID。
 
 ## v1.10 添加订阅
 
@@ -26,21 +32,21 @@
 ```bash
 set -eu
 repo=PinkMagicFly/ani-rss
-git clone --branch v1.10 --single-branch https://github.com/$repo.git source
-gh release download v1.10 -R "$repo" -p ani-rss-v1.10-image.tar.gz -p SHA256SUMS -p manifest.json
+git clone --branch v1.11 --single-branch https://github.com/$repo.git source
+gh release download v1.11 -R "$repo" -p ani-rss-v1.11-image.tar.gz -p SHA256SUMS -p manifest.json
 sha256sum -c SHA256SUMS
 test "$(git -C source rev-parse HEAD)" = "$(jq -r .commit manifest.json)"
 id=$(jq -r .imageId manifest.json)
-if ! docker image inspect ani-rss:v1.10 >/dev/null 2>&1; then
-  docker image load -i ani-rss-v1.10-image.tar.gz
+if ! docker image inspect ani-rss:v1.11 >/dev/null 2>&1; then
+  docker image load -i ani-rss-v1.11-image.tar.gz
 fi
-test "$(docker image inspect ani-rss:v1.10 --format '{{.Id}}')" = "$id"
+test "$(docker image inspect ani-rss:v1.11 --format '{{.Id}}')" = "$id"
 docker image inspect "$id" --format '{{json .Config.Labels}}'
 ```
 
 ## 从干净提交构建
 
-根 POM 和子模块使用同一 v1.x 版本。下一版用 `./new_version.sh v1.11` 更新，核对远端标签未被占用后提交。使用全新检出目录、JDK 25、Maven 3.9、Python 3.10+ 和 Docker BuildKit。前端插件安装 Node 25.2.1、pnpm 10.33.0，按锁文件安装。首次运行需准备好 Maven、pnpm 缓存及基础镜像，离线复跑可设置 `MAVEN_ARGS=-o` 和 `npm_config_offline=true`。基础镜像按 Dockerfile 中摘要固定。
+根 POM 和子模块使用同一 v1.x 版本。下一版用 `./new_version.sh v1.12` 更新，核对远端标签未被占用后提交。使用全新检出目录、JDK 25、Maven 3.9、Python 3.10+ 和 Docker BuildKit。前端插件安装 Node 25.2.1、pnpm 10.33.0，按锁文件安装。首次运行需准备好 Maven、pnpm 缓存及基础镜像，离线复跑可设置 `MAVEN_ARGS=-o` 和 `npm_config_offline=true`。基础镜像按 Dockerfile 中摘要固定。
 
 ```bash
 ./package.sh
