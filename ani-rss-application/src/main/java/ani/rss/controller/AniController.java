@@ -75,6 +75,8 @@ public class AniController extends BaseController {
             AniUtil.verify(ani);
 
             if (StrUtil.isNotBlank(ani.getFormBatch())) return Result.error("请重新创建订阅草稿");
+            if (ani.getOva() == null) ani.setOva(false);
+            if (ani.getEnable() == null) ani.setEnable(false);
             if (ani.getUpload() == null) ani.setUpload(ConfigUtil.CONFIG.getUpload());
             if (ani.getMessage() == null) ani.setMessage(true);
             ani.setTracking(null).setRssChecks(Map.of()).setLastRssCheckTime(0L).setLastRssScheduleTriggerTime(0L);

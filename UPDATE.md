@@ -46,7 +46,7 @@ docker image inspect "$id" --format '{{json .Config.Labels}}'
 
 ## 从干净提交构建
 
-根 POM 和子模块使用同一 v1.x 版本。下一版用 `./new_version.sh v1.12` 更新，核对远端标签未被占用后提交。使用全新检出目录、JDK 25、Maven 3.9、Python 3.10+ 和 Docker BuildKit。前端插件安装 Node 25.2.1、pnpm 10.33.0，按锁文件安装。首次运行需准备好 Maven、pnpm 缓存及基础镜像，离线复跑可设置 `MAVEN_ARGS=-o` 和 `npm_config_offline=true`。基础镜像按 Dockerfile 中摘要固定。
+根 POM 和子模块使用同一 v1.x 版本。下一版用 `./new_version.sh v1.12` 更新，核对远端标签未被占用后提交。使用全新检出目录、JDK 25、Maven 3.9、Python 3.10+ 和 Docker BuildKit。前端插件安装 Node 25.2.1、pnpm 10.33.0，按锁文件安装。首次运行需准备好 Maven、pnpm 缓存及基础镜像，离线复跑可设置 `MAVEN_ARGS=-o` 和 `npm_config_offline=true`。构建校验和运行镜像按 Dockerfile 摘要固定。运行时使用 Temurin 25 Ubuntu JRE，构建时检查 SecureDirectoryStream、JAR 和版本。缺少安全目录句柄的运行时会拒绝文件操作。
 
 ```bash
 ./package.sh

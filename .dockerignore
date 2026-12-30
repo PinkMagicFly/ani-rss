@@ -2,6 +2,7 @@
 !docker/
 !docker/run.sh
 !docker/exec.sh
+!docker/VerifyRuntime.java
 !ani-rss-application/
 !ani-rss-application/target/
 !ani-rss-application/target/ani-rss.jar

@@ -38,6 +38,7 @@ public final class PreviewService {
 
     public static Map<String, Object> preview(Ani draft, String only, DownloadService downloads) {
         Ani ani = ObjectUtil.clone(draft);
+        if (ani.getOva() == null) ani.setOva(false);
         String subscriptionId = ani.getId();
         List<StandbyRss> backups = Optional.ofNullable(ani.getStandbyRssList()).orElse(List.of());
         // Validate each backup separately so an incomplete entry cannot block the main feed.
