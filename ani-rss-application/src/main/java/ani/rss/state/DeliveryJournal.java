@@ -13,6 +13,8 @@ public final class DeliveryJournal {
     private final StateStore store;
     public DeliveryJournal(StateStore store) { this.store = store; }
 
+    public StateStore store() { return store; }
+
     // Keep the v1 work schema. UNKNOWN holds files whose remote contents cannot be assumed.
     // A terminal failure has a distinct reason and must never be picked up as a paused query.
     public enum Issue {
@@ -133,6 +135,7 @@ public final class DeliveryJournal {
     public Optional<Job> take(Kind kind, long now) throws SQLException {
         if (kind != Kind.COPY && kind != Kind.MESSAGE) throw new IllegalArgumentException();
         return store.transaction(db -> {
+            StateStore.recover(db, now);
             String token = UUID.randomUUID().toString();
             try (var stmt = prepare(db, """
                     UPDATE work SET token=?,lease_until=?,claimed_at=?,
@@ -182,14 +185,7 @@ public final class DeliveryJournal {
                     error, next, receipt, ok ? now : null, job.id, job.token, job.external);
             // No individual retention deadline until every registered attachment has a receipt.
             if (changed == 1 && ok && external != null) {
-                update(db, """
-                        WITH required AS (SELECT id FROM media_file WHERE download_id=(
-                          SELECT download_id FROM media_file WHERE id=(SELECT file_id FROM work WHERE id=?)))
-                        UPDATE work SET retain_until=? WHERE kind='COPY' AND file_id IN required
-                        AND retain_until IS NULL AND NOT EXISTS (
-                            SELECT 1 FROM required r LEFT JOIN work c ON r.id=c.file_id AND c.kind='COPY'
-                            WHERE c.status IS NOT 'SUCCEEDED' OR c.receipt IS NULL)
-                        """, job.id, now + 7_200_000);
+                CleanupJournal.schedule(db, job.id);
             }
             return changed;
         });

@@ -17,7 +17,6 @@ import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.lang.Opt;
 import cn.hutool.core.lang.func.Func1;
 import cn.hutool.core.text.StrFormatter;
-import cn.hutool.core.thread.ExecutorBuilder;
 import cn.hutool.core.thread.ThreadUtil;
 import cn.hutool.core.util.ObjectUtil;
 import cn.hutool.core.util.ReUtil;
@@ -30,8 +29,6 @@ import wushuo.tmdb.api.entity.Tmdb;
 import java.io.File;
 import java.sql.SQLException;
 import java.util.*;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * 下载的主要逻辑
@@ -40,12 +37,6 @@ import java.util.concurrent.LinkedBlockingQueue;
 @Service
 public class DownloadService {
     private static final Object LOCK = new Object();
-    private static final Set<String> COMPLETED_NOTIFICATION_HASHES = Collections.synchronizedSet(new LinkedHashSet<>());
-    private static final ExecutorService COMPLETED_TORRENT_EXECUTOR = ExecutorBuilder.create()
-            .setCorePoolSize(2)
-            .setMaxPoolSize(4)
-            .setWorkQueue(new LinkedBlockingQueue<>(256))
-            .build();
     public record DownloadAniResult(int itemCount, int addedCount) {
     }
 
@@ -232,108 +223,6 @@ public class DownloadService {
         return new SourceDownloadResult(count, addedCount, sync);
     }
 
-    /**
-     * 删除备用rss
-     *
-     * @param ani
-     * @param item
-     */
-    public void deleteStandbyRss(Ani ani, Item item) {
-        Config config = ConfigUtil.CONFIG;
-        Boolean standbyRss = config.getStandbyRss();
-        Boolean coexist = config.getCoexist();
-        Boolean delete = config.getDelete();
-        String reName = item.getReName();
-
-        if (!delete) {
-            return;
-        }
-
-        if (!standbyRss) {
-            return;
-        }
-
-        if (coexist) {
-            // 开启多字幕组共存将不会进行洗版
-            return;
-        }
-
-        if (!ReUtil.contains(StringEnum.SEASON_REG, reName)) {
-            return;
-        }
-        reName = ReUtil.get(StringEnum.SEASON_REG, reName, 0);
-
-        String downloadPath = getDownloadPath(ani);
-
-        List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
-
-        String finalReName = reName;
-        TorrentsInfo standbyRSS = torrentsInfos
-                .stream()
-                .filter(torrentsInfo -> {
-                    String downloadDir = torrentsInfo.getDownloadDir();
-                    if (!downloadDir.equals(downloadPath)) {
-                        return false;
-                    }
-                    if (!ReUtil.contains(StringEnum.SEASON_REG, torrentsInfo.getName())) {
-                        return false;
-                    }
-                    String s = ReUtil.get(StringEnum.SEASON_REG, torrentsInfo.getName(), 0);
-                    return s.equals(finalReName);
-                })
-                .findFirst()
-                .orElse(null);
-        if (Objects.nonNull(standbyRSS)) {
-            TorrentUtil.delete(standbyRSS, true, true);
-        }
-
-        File[] files = FileUtils.listFiles(downloadPath);
-        for (File file : files) {
-            String fileMainName = FileUtil.mainName(file);
-            if (StrUtil.isBlank(fileMainName)) {
-                continue;
-            }
-            if (!ReUtil.contains(StringEnum.SEASON_REG, fileMainName)) {
-                continue;
-            }
-            fileMainName = ReUtil.get(StringEnum.SEASON_REG, fileMainName, 0);
-            if (!fileMainName.equals(reName)) {
-                continue;
-            }
-            boolean isDel = false;
-            // 文件在删除前先判断其格式
-            if (file.isFile()) {
-                String extName = FileUtil.extName(file);
-                // 没有后缀 跳过
-                if (StrUtil.isBlank(extName)) {
-                    continue;
-                }
-                if (FileUtils.isVideoFormat(extName)) {
-                    isDel = true;
-                }
-                if (List.of("nfo", "bif").contains(extName)) {
-                    isDel = true;
-                }
-                if (file.getName().endsWith("-thumb.jpg")) {
-                    isDel = true;
-                }
-            }
-            if (file.isDirectory()) {
-                isDel = true;
-            }
-            if (isDel) {
-                log.info("已开启备用RSS, 自动删除 {}", FileUtils.getAbsolutePath(file));
-                try {
-                    FileUtil.del(file);
-                    log.info("删除成功 {}", FileUtils.getAbsolutePath(file));
-                } catch (Exception e) {
-                    log.error("删除失败 {}", FileUtils.getAbsolutePath(file));
-                    log.error(e.getMessage(), e);
-                }
-            }
-        }
-    }
-
     private boolean refreshAniSubgroup(Ani ani, List<Item> items) {
         String currentSubgroup = StrUtil.blankToDefault(ani.getSubgroup(), "");
         if (StrUtil.isNotBlank(currentSubgroup) && !"未知字幕组".equals(currentSubgroup)) {
@@ -440,41 +329,30 @@ public class DownloadService {
         }
     }
 
-    /**
-     * 下载完成通知
-     *
-     * @param torrentsInfo
-     */
+    /** Registration is synchronous. Only persisted file jobs reach the upload threads. */
     public void dispatchNotification(TorrentsInfo info) {
+        registerCompletion(info, new DeliveryJournal(DownloadJournal.store()));
+    }
+
+    public void registerCompletion(TorrentsInfo info, DeliveryJournal journal) {
         if (!"qBittorrent".equals(ConfigUtil.CONFIG.getDownloadToolType()) || info.getState() == null
                 || !EnumSet.of(TorrentsInfo.State.queuedUP, TorrentsInfo.State.uploading, TorrentsInfo.State.stalledUP,
                 TorrentsInfo.State.pausedUP, TorrentsInfo.State.stoppedUP).contains(info.getState())) return;
         String hash = info.getHash();
-        if (StrUtil.isBlank(hash) || Boolean.TRUE.equals(ConfigUtil.CONFIG.getRename())
-                && !info.getTags().contains(TorrentsTags.RENAME.getValue())) return;
-        if (info.getTags().contains(TorrentsTags.DOWNLOAD_COMPLETE.getValue())) {
-            try {
-                DownloadJournal.store().observeTag(hash, TorrentsTags.DOWNLOAD_COMPLETE.getValue());
-            } catch (SQLException e) {
-                log.warn("旧标签登记失败");
-            }
-            return;
-        }
-        if (!COMPLETED_NOTIFICATION_HASHES.add(hash)) return;
+        if (StrUtil.isBlank(hash)) return;
+        String tag = TorrentsTags.DOWNLOAD_COMPLETE.getValue();
         try {
-            Activity.submit(COMPLETED_TORRENT_EXECUTOR, () -> {
-                try {
-                    var completion = new DownloadCompletion(this, new DeliveryJournal(DownloadJournal.store()));
-                    if (completion.register(info)) TorrentUtil.addTags(info, TorrentsTags.DOWNLOAD_COMPLETE.getValue());
-                } catch (Exception e) {
-                    log.warn("下载完成登记或标记失败 {}", e.getClass().getSimpleName());
-                } finally {
-                    COMPLETED_NOTIFICATION_HASHES.remove(hash);
-                }
-            });
-        } catch (RuntimeException e) {
-            COMPLETED_NOTIFICATION_HASHES.remove(hash);
-            throw e;
+            if (info.getTags().contains(tag)) {
+                journal.store().observeTag(hash, tag);
+                // Only a matching, accepted download can supply a new manifest.
+                if (journal.download(hash, info.getDownloadDir()).isEmpty()) return;
+            }
+            if (Boolean.TRUE.equals(ConfigUtil.CONFIG.getRename())
+                    && !info.getTags().contains(TorrentsTags.RENAME.getValue())) return;
+            if (new DownloadCompletion(this, journal).register(info) && !info.getTags().contains(tag))
+                TorrentUtil.addTags(info, tag);
+        } catch (Exception e) {
+            log.warn("下载完成登记或标记失败 {}", e.getClass().getSimpleName());
         }
     }
 

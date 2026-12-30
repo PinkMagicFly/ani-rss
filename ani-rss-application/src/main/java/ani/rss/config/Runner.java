@@ -26,14 +26,21 @@ public class Runner implements ApplicationRunner {
     @Value("${server.port}")
     private String port;
 
+    void initialize() throws Exception {
+        RecoveryMode.setCurrent(RecoveryMode.BOOTING);
+        RecoveryMode mode = RecoveryMode.read(ConfigUtil.getConfigDir().toPath());
+        LocalFiles.live().startup();
+        ConfigUtil.load();
+        if (mode == RecoveryMode.NORMAL) ConfigUtil.backup();
+        taskService.start(mode);
+        RecoveryMode.setCurrent(mode);
+        log.info("运行模式 {}", mode);
+    }
+
     @Override
     public void run(@NonNull ApplicationArguments args) {
         try {
-            LocalFiles.live().startup();
-            ConfigUtil.load();
-            ConfigUtil.backup();
-
-            taskService.start();
+            initialize();
             String version = MavenUtils.getVersion();
             log.info("version {}", version);
 

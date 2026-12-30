@@ -4,6 +4,8 @@ import ani.rss.commons.ExceptionUtils;
 import ani.rss.entity.Config;
 import ani.rss.entity.TorrentsInfo;
 import ani.rss.service.DownloadService;
+import ani.rss.state.DownloadJournal;
+import ani.rss.util.other.AniUtil;
 import ani.rss.util.other.ConfigUtil;
 import ani.rss.util.other.TorrentUtil;
 import cn.hutool.core.thread.ThreadUtil;
@@ -23,6 +25,23 @@ public class RenameTask implements BaseTask {
     @Resource
     private DownloadService downloadService;
 
+    public void recover() {
+        if (!TorrentUtil.login()) return;
+        var torrents = TorrentUtil.getTorrentsInfos();
+        reconcile(torrents);
+        for (var info : torrents) downloadService.dispatchNotification(info);
+    }
+
+    private void reconcile(List<TorrentsInfo> torrents) {
+        for (var ani : List.copyOf(AniUtil.ANI_LIST)) {
+            try {
+                DownloadJournal.reconcile(ani, torrents);
+            } catch (RuntimeException e) {
+                log.warn("订阅 {} 核对失败，保留待确认状态", ani.getId());
+            }
+        }
+    }
+
     @Override
     public void accept(AtomicBoolean loop) {
         Config config = ConfigUtil.CONFIG;
@@ -34,6 +53,7 @@ public class RenameTask implements BaseTask {
         }
         try {
             List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
+            reconcile(torrentsInfos);
             for (TorrentsInfo torrentsInfo : torrentsInfos) {
                 if (!loop.get()) {
                     return;

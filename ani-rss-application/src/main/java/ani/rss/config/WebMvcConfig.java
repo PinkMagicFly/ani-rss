@@ -11,12 +11,33 @@ import org.springframework.web.servlet.config.annotation.PathMatchConfigurer;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.springframework.web.util.pattern.PathPatternParser;
 
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
 import java.io.Writer;
 import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 
 @Configuration
 public class WebMvcConfig implements WebMvcConfigurer {
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(new HandlerInterceptor() {
+            @Override
+            public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+                if (handler instanceof HandlerMethod endpoint && ani.rss.controller.BaseController.class.isAssignableFrom(endpoint.getBeanType())
+                        && !RecoveryMode.current().allows(endpoint.getMethod().getName())) {
+                    response.setStatus(503);
+                    return false;
+                }
+                return true;
+            }
+        });
+    }
+
     @Override
     public void configurePathMatch(PathMatchConfigurer configurer) {
         PathPatternParser pathPatternParser = new PathPatternParser();

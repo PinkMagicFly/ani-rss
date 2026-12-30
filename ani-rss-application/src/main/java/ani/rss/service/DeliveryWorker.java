@@ -27,11 +27,13 @@ public final class DeliveryWorker {
     private final DeliveryJournal journal;
     private final Clock clock;
     private final int timeout;
+    private final SeedingManager seeding;
 
     public DeliveryWorker(DeliveryJournal journal, Clock clock, int timeout) {
         this.journal = journal;
         this.clock = clock;
         this.timeout = timeout;
+        this.seeding = new SeedingManager(journal.store(), clock);
     }
 
     public boolean runOne(Kind kind) throws SQLException {
@@ -44,7 +46,10 @@ public final class DeliveryWorker {
                     .findFirst().map(ObjectUtil::clone).orElse(null);
         }
         if (kind == Kind.MESSAGE) send(job, ani);
-        else copy(job, ani);
+        else {
+            try { copy(job, ani); }
+            finally { seeding.recover(job.id()); }
+        }
         return true;
     }
 
@@ -97,9 +102,10 @@ public final class DeliveryWorker {
                 pause(job, t, POLICY_REQUIRED.name());
                 return;
             }
+            seeding.beforeSubmit(job.id());
             try {
                 Path source = Path.of(job.source());
-                if (!job.identity().equals(DownloadCompletion.identity(source, job.size()))
+                if (!DownloadCompletion.matches(job.identity(), DownloadCompletion.identity(source, job.size()))
                         || !mapped.equals(DownloadCompletion.map(c, source))
                         || !source.getFileName().equals(Path.of(job.target()).getFileName()))
                     throw new IllegalArgumentException();

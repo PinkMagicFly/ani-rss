@@ -14,6 +14,7 @@
       </div>
       <p>{{ events[task.target] || task.target }}</p>
       <el-text v-if="task.error" type="warning">{{ task.error }}</el-text>
+      <p v-if="task.error === '提交结果未知'">请在网页核对上传结果，源文件已保留。</p>
       <p v-if="task.kind === 'COPY' && task.status === 'SUCCEEDED'">上传任务成功，网页可能延迟显示</p>
       <div v-if="task.external && task.kind === 'COPY'">复制 ID {{ task.external }}</div>
       <el-text size="small">尝试 {{ task.attempts }} 次 · {{ task.hash || '订阅 ' + task.subscription }}</el-text>

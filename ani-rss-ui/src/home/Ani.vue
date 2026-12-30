@@ -290,10 +290,10 @@
               <el-input-number
                   v-model="props.ani.autoDeleteLocalFilesHours"
                   :disabled="!props.ani.autoDeleteLocalFilesEnable"
-                  :min="1"/>
+                  :min="2"/>
               <div style="width: 8px;"/>
               <el-text class="mx-1" size="small">
-                订阅目录下无活动下载任务时，自动删除超过设定时长的视频与字幕，单位小时
+                本集全部文件确认上传后保留的小时数，至少 2 小时。只清理已登记且无占用的视频和字幕。
               </el-text>
             </div>
           </div>

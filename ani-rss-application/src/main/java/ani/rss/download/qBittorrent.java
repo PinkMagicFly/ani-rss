@@ -62,8 +62,9 @@ public class qBittorrent implements BaseDownload {
 
         return HttpReq.get(host + "/api/v2/torrents/files")
                 .form("hash", hash)
+                .setFollowRedirects(false)
                 .thenFunction(res -> {
-                    HttpReq.assertStatus(res);
+                    if (res.getStatus() != 200) throw new IllegalStateException("qB 文件清单不可用");
                     return GsonStatic.fromJsonList(res.body(), FileEntity.class).stream()
                             .filter(fileEntity -> {
                                 if (!filter) {
@@ -255,16 +256,14 @@ public class qBittorrent implements BaseDownload {
         String host = config.getDownloadToolHost();
         try {
             return HttpReq.get(host + "/api/v2/torrents/info")
+                    .setFollowRedirects(false)
                     .thenFunction(res -> {
+                        if (res.getStatus() != 200) throw new IllegalStateException("qB 任务清单不可用");
                         List<TorrentsInfo> torrentsInfoList = new ArrayList<>();
                         JsonArray jsonElements = GsonStatic.fromJson(res.body(), JsonArray.class);
                         for (JsonElement jsonElement : jsonElements) {
                             JsonObject jsonObject = jsonElement.getAsJsonObject();
                             String tags = jsonObject.get("tags").getAsString();
-
-                            if (StrUtil.isBlank(tags)) {
-                                continue;
-                            }
 
                             String hash = jsonObject.get("hash").getAsString();
                             String name = jsonObject.get("name").getAsString();

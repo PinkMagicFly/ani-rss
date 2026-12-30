@@ -140,7 +140,7 @@ public final class LocalFiles {
                 if (batch.legacy()) throw new IOException("旧 JSON 与已有 state.db 不匹配");
                 StateStore store = new StateStore(root);
                 store.validate(batch.config().getBatchId(), batch.ids());
-                store.recover(System.currentTimeMillis());
+                store.restart();
                 return;
             }
             for (String suffix : List.of("-shm", "-wal", "-journal")) {
@@ -193,7 +193,7 @@ public final class LocalFiles {
             String newId = UUID.randomUUID().toString();
             store.transaction(db -> StateStore.update(db, "UPDATE metadata SET batch_id=?", newId));
             batch.config().setBatchId(newId);
-            store.recover(System.currentTimeMillis());
+            store.restart();
         }
         Path cache = stage.resolve("database.db");
         if (Files.exists(cache)) {

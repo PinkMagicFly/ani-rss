@@ -27,7 +27,7 @@ public final class DownloadCompletion {
         this.journal = journal;
     }
 
-    static NotificationConfig enabled(NotificationTypeEnum type) {
+    public static NotificationConfig enabled(NotificationTypeEnum type) {
         return CONFIG.getNotificationConfigList().stream()
                 .filter(c -> c.getNotificationType() == type && Boolean.TRUE.equals(c.getEnable()))
                 .findFirst().orElse(null);
@@ -137,7 +137,7 @@ public final class DownloadCompletion {
         return path;
     }
 
-    static Path map(NotificationConfig c, Path source) {
+    public static Path map(NotificationConfig c, Path source) {
         Path root = absolute(StrUtil.blankToDefault(c.getOpenListUploadLocalPathPrefix(), "/downloads"));
         Path mount = absolute(StrUtil.blankToDefault(c.getOpenListUploadLocalOpenListPathPrefix(), "/local"));
         if (!source.startsWith(root) || source.equals(root) || !source.normalize().equals(source))
@@ -148,8 +148,17 @@ public final class DownloadCompletion {
     static String identity(Path source, long size) throws IOException {
         if (!source.toRealPath().equals(source)) throw new IOException("路径越界");
         var attrs = Files.readAttributes(source, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        return identity(source, size, attrs);
+    }
+
+    // 05 stored file key and mtime. New registrations also bind the birth time.
+    public static boolean matches(String recorded, String actual) {
+        return actual.equals(recorded) || actual.substring(0, actual.lastIndexOf('|')).equals(recorded);
+    }
+
+    public static String identity(Path source, long size, BasicFileAttributes attrs) throws IOException {
         if (!attrs.isRegularFile() || size <= 0 || attrs.size() != size || attrs.fileKey() == null)
             throw new IOException("文件身份不符");
-        return source + "|" + attrs.fileKey() + "|" + attrs.lastModifiedTime();
+        return source + "|" + attrs.fileKey() + "|" + attrs.lastModifiedTime() + "|" + attrs.creationTime();
     }
 }

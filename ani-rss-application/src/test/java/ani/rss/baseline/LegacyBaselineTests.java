@@ -452,6 +452,43 @@ class LegacyBaselineTests {
     }
 
     @Test
+    void startupBindsInterruptedQbOnlyByHashAndPath() throws Exception {
+        update(0, episode(1, Action.ALLOW));
+        Item item = ItemsUtil.getItems(series).get(0);
+        assertNotNull(TorrentUtil.saveTorrent(series, item));
+        var store = DownloadJournal.store();
+        var claim = DownloadJournal.begin(store, series, item, "/downloads").orElseThrow();
+        assertTrue(store.intent(claim, System.currentTimeMillis()));
+        var rename = new ani.rss.task.RenameTask();
+        ReflectionTestUtils.setField(rename, "downloadService", downloads);
+        local.torrents = receipt(item).replace("/downloads", "/elsewhere");
+        store.restart();
+        rename.recover();
+        assertEquals("UNKNOWN", update(1).submitted().get(0).status());
+        assertFalse(TorrentUtil.getEpisodeMarker(series, item).exists());
+        local.torrents = receipt(item);
+        for (int i=0; i<2; i++) {
+            store.restart();
+            rename.recover();
+            assertEquals("ACCEPTED", update(1).submitted().get(0).status());
+            assertTrue(TorrentUtil.getEpisodeMarker(series, item).exists());
+        }
+        assertFalse(local.calls().containsKey(ADD));
+        assertFalse(local.calls().containsKey(COPY));
+    }
+
+    @Test
+    void legacyZipHasNoDeletionAuthority() throws Exception {
+        Path video = Files.writeString(Files.createDirectories(temp.resolve("downloads")).resolve("Orbit S02E01.mkv"), "content");
+        var cleanup = new ani.rss.state.CleanupJournal(DownloadJournal.store());
+        cleanup.restore();
+        new ani.rss.task.FileCleanupTask(downloads).run(cleanup, java.time.Clock.systemUTC(), new AtomicBoolean(true));
+        assertTrue(Files.exists(video));
+        assertTrue(cleanup.files().isEmpty());
+        assertTrue(local.calls().isEmpty());
+    }
+
+    @Test
     void creationManualRefreshAndScheduledEntryPointsRespectTheSameBan() throws Exception {
         CONFIG.setSkip5(true);
         var first = ItemsUtil.getItems(series).get(0);

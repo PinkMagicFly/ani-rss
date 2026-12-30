@@ -25,12 +25,17 @@ import java.util.stream.Collectors;
 @Component
 public class CronConfig {
     @Scheduled(cron = "0 0 0 * * *")
+    public void scheduledBackup() {
+        if (RecoveryMode.current() == RecoveryMode.NORMAL) backupConfig();
+    }
+
     public void backupConfig() {
         ConfigUtil.backup();
     }
 
     @Scheduled(cron = "0 0 1 * * *")
     public void autoTrackersUpdate() {
+        if (RecoveryMode.current() != RecoveryMode.NORMAL) return;
         Config config = ConfigUtil.CONFIG;
         Boolean autoTrackersUpdate = config.getAutoTrackersUpdate();
         if (!autoTrackersUpdate) {
@@ -47,6 +52,7 @@ public class CronConfig {
 
     @Scheduled(cron = "0 0 6 * * *")
     public void autoUpdate() {
+        if (RecoveryMode.current() != RecoveryMode.NORMAL) return;
         Config config = ConfigUtil.CONFIG;
         Boolean autoUpdate = config.getAutoUpdate();
         if (!autoUpdate) {

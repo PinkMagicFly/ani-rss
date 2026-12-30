@@ -1,6 +1,13 @@
 package ani.rss.baseline;
 
 import ani.rss.entity.*;
+import ani.rss.config.RecoveryMode;
+import ani.rss.download.qBittorrent;
+import ani.rss.task.FileCleanupTask;
+import ani.rss.util.other.TorrentUtil;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.mockito.Mockito.*;
 import ani.rss.enums.*;
 import ani.rss.service.*;
 import ani.rss.state.*;
@@ -82,7 +89,7 @@ class DeliveryTests {
         BeanUtil.copyProperties(original, CONFIG);
         AniUtil.ANI_LIST.clear();
         AniUtil.ANI_LIST.addAll(subscriptions);
-        for (String route : local.calls().keySet()) assertTrue(Set.of(COPY, QUERY, FILES, PUSH).contains(route), route);
+        for (String route : local.calls().keySet()) assertTrue(Set.of(COPY, QUERY, FILES, PUSH, INFO).contains(route), route);
     }
 
     private static String accepted(String id, String file) {
@@ -524,5 +531,323 @@ class DeliveryTests {
         assertTrue(row("DOWNLOAD").error().contains("同名"));
         assertTrue(push());
         assertEquals(Map.of(FILES,1, PUSH,1), local.calls());
+    }
+    @Nested
+    class Restart {
+        private final ani.rss.download.BaseDownload originalQb = TorrentUtil.DOWNLOAD;
+        private final qBittorrent qb = mock(qBittorrent.class);
+        private final DownloadService downloads = new DownloadService();
+        private Path video;
+        private CleanupJournal cleanup;
+        private String tag = "";
+
+        @BeforeEach void configure() {
+            video = dir.resolve(VIDEO);
+            CONFIG.setDownloadToolType("qBittorrent").setDownloadPathTemplate(dir.toString());
+            ani.setAutoDeleteLocalFilesEnable(true).setAutoDeleteLocalFilesHours(2);
+            cleanup = new CleanupJournal(journal.store());
+            TorrentUtil.DOWNLOAD = qb;
+            when(qb.addTags(any(), anyString())).thenAnswer(call -> {
+                tag = call.getArgument(1);
+                snapshot("uploading");
+                return true;
+            });
+            when(qb.pause(any())).thenAnswer(call -> { snapshot("pausedUP"); return true; });
+            when(qb.resume(any())).thenAnswer(call -> { snapshot("stalledUP"); return true; });
+        }
+
+        @AfterEach void restoreTool() { TorrentUtil.DOWNLOAD = originalQb; }
+
+        private void snapshot(String state) {
+            local.torrents = """
+                    [{"hash":"%s","added_on":1234,"save_path":"%s","state":"%s","tags":"%s"}]
+                    """.formatted(HASH, dir, state, tag);
+        }
+
+        private Clock clock() { return Clock.fixed(Instant.ofEpochMilli(now), ZoneOffset.UTC); }
+
+        private void restartTwice() throws Exception {
+            for (int i = 0; i < 2; i++) {
+                var store = new StateStore(temp);
+                store.restart();
+                cleanup = new CleanupJournal(store);
+                cleanup.restore();
+                journal = new DeliveryJournal(store);
+                new SeedingManager(store, clock()).recover();
+            }
+        }
+
+        private void sweep() throws Exception {
+            int calls = count(COPY) + count(QUERY) + count(PUSH);
+            try (var util = mockStatic(TorrentUtil.class)) {
+                util.when(TorrentUtil::login).thenReturn(true);
+                new FileCleanupTask(downloads).run(cleanup, clock(), new AtomicBoolean(true));
+            }
+            assertEquals(calls, count(COPY) + count(QUERY) + count(PUSH));
+        }
+
+        private void success() throws Exception {
+            register();
+            local.script(ID, task("copy-1", 2));
+            assertTrue(copy());
+            poll();
+            now += 7_200_000;
+        }
+
+        private void attachments() throws Exception {
+            Files.writeString(dir.resolve(SUB), "content");
+            local.script(FILES, "[" + FILE.formatted(VIDEO) + "," + FILE.formatted(SUB) + "]");
+            local.script(COPY, accepted("v", VIDEO), accepted("s", SUB));
+            local.script(QUERY + "?tid=v", task("v",2));
+            local.script(QUERY + "?tid=s", task("s",2));
+            register();
+        }
+
+        @Test void attachmentsSharePauseAndLastReceiptSetsDeadline() throws Exception {
+            attachments();
+            snapshot("stalledUP");
+            assertTrue(copy());
+            restartTwice();
+            assertTrue(copy());
+            assertEquals(2, new SeedingJournal(journal.store()).entries(null).get(0).users());
+            now += 12_000;
+            assertTrue(copy());
+            restartTwice();
+            verify(qb, never()).resume(any());
+            assertTrue(cleanup.due(now + 9_000_000).isEmpty());
+            now += 720_000;
+            assertTrue(copy());
+            restartTwice();
+            verify(qb, times(1)).pause(any());
+            verify(qb, times(1)).resume(any());
+            assertTrue(push());
+            restartTwice();
+            assertFalse(push());
+            assertFalse(copy());
+            assertEquals(1, count(PUSH));
+            assertEquals(2, count(COPY));
+            assertEquals(2, count(QUERY));
+            local.torrents = "[]";
+            now += 119 * 60_000;
+            sweep();
+            assertTrue(Files.exists(video));
+            assertTrue(Files.exists(dir.resolve(SUB)));
+            now += 60_000;
+            sweep();
+            assertFalse(Files.exists(video), cleanup.files().toString());
+            assertFalse(Files.exists(dir.resolve(SUB)));
+            assertTrue(Files.exists(dir.resolve("Orbit S02E02.mkv")));
+            assertEquals("SUCCEEDED", journal.store().preview(ani.getId(),2,"TV")
+                    .get(new StateStore.PreviewKey(1,HASH)).upload());
+            now += 300_000;
+            restartTwice();
+            sweep();
+            assertTrue(cleanup.files().stream().allMatch(f -> "SUCCEEDED".equals(f.status())));
+        }
+
+        @ParameterizedTest @ValueSource(strings={"pausedUP", "stoppedUP", "changed", "removed", "timeout"})
+        void onlyOwnPauseCanResume(String scenario) throws Exception {
+            register();
+            boolean manual = scenario.endsWith("UP");
+            snapshot(manual ? scenario : "stalledUP");
+            assertTrue(copy());
+            if (scenario.equals("changed")) snapshot("uploading");
+            if (scenario.equals("removed")) { tag = ""; snapshot("pausedUP"); }
+            now += 3_600_000;
+            restartTwice();
+            assertTrue(copy());
+            restartTwice();
+            verify(qb, times(manual ? 0 : 1)).pause(any());
+            verify(qb, times(scenario.equals("timeout") ? 1 : 0)).resume(any());
+        }
+
+        @ParameterizedTest @ValueSource(strings={"claimed", "intent", "accepted", "poll", "receipt"})
+        void recoverEachSubmissionBoundary(String stage) throws Exception {
+            register();
+            local.script(ID, task("copy-1",2));
+            if (stage.equals("claimed") || stage.equals("intent")) {
+                var job = journal.take(StateStore.Kind.COPY, now).orElseThrow();
+                if (stage.equals("intent")) assertTrue(journal.intent(job, now));
+            } else {
+                assertTrue(copy());
+                now = row("COPY").next();
+                if (stage.equals("poll")) journal.take(StateStore.Kind.COPY, now).orElseThrow();
+                if (stage.equals("receipt")) assertTrue(copy());
+            }
+            restartTwice();
+            if (stage.equals("intent")) {
+                assertEquals("UNKNOWN", row("COPY").status());
+                assertTrue(Files.exists(video));
+            } else {
+                if (stage.equals("claimed")) { assertTrue(copy()); now = row("COPY").next(); }
+                if (!stage.equals("receipt")) assertTrue(copy());
+                assertEquals("SUCCEEDED", row("COPY").status());
+            }
+            assertTrue(push());
+            restartTwice();
+            assertFalse(copy());
+            assertFalse(push());
+            assertEquals(1, count(PUSH));
+            assertEquals(stage.equals("intent") ? 0 : 1, count(COPY));
+            assertEquals(count(COPY), count(QUERY));
+        }
+
+        @ParameterizedTest @ValueSource(strings={"replaced","symlink","root","upload","channel","off","hold",
+                "busy","other","unavailable","malformed","longer","database"})
+        void unsafeCleanupNeverUnlinks(String scenario) throws Exception {
+            success();
+            Path outside = Files.writeString(temp.resolve("outside"), "content");
+            switch (scenario) {
+                case "replaced" -> Files.move(outside, video, StandardCopyOption.REPLACE_EXISTING);
+                case "symlink" -> { Files.delete(video); Files.createSymbolicLink(video, outside); }
+                case "root" -> CONFIG.setDownloadPathTemplate(temp.toString());
+                case "upload" -> ani.setUpload(false);
+                case "channel" -> upload.setEnable(false);
+                case "off" -> ani.setAutoDeleteLocalFilesEnable(false);
+                case "hold" -> decide("HOLD");
+                case "busy" -> snapshot("uploading");
+                case "other" -> {
+                    snapshot("downloading");
+                    local.torrents = local.torrents.replace(HASH, "b".repeat(40));
+                    local.script(FILES, "[" + FILE.formatted(VIDEO) + "]");
+                }
+                case "unavailable" -> local.script(INFO, "HTTP 503");
+                case "malformed" -> local.torrents = "[{}]";
+                case "longer" -> ani.setAutoDeleteLocalFilesHours(3);
+                case "database" -> Files.writeString(temp.resolve(StateStore.FILE), "invalid database");
+            }
+            if (scenario.equals("database")) assertThrows(java.sql.SQLException.class, this::sweep);
+            else {
+                sweep();
+                var file = cleanup.files().get(0);
+                assertNotNull(file.reason(), file.toString());
+                if (file.status().equals("READY")) assertEquals(now + 300_000, file.next());
+            }
+            assertTrue(Files.exists(video));
+        }
+
+        private CleanupJournal.FileRow decide(String action) throws Exception {
+            var file = cleanup.files().get(0);
+            return cleanup.decide(new CleanupJournal.Decision(file.copy(), file.identity(), file.destination(), action), now);
+        }
+
+        @Test void manualDecisionIsSpecificAndHasOneDeadline() throws Exception {
+            register();
+            local.script(COPY, "HTTP 500");
+            assertTrue(copy());
+            var file = cleanup.files().get(0);
+            assertThrows(IllegalArgumentException.class, () -> cleanup.decide(new CleanupJournal.Decision(
+                    file.copy(), "other", file.destination(), "CONFIRM_UPLOADED"), now));
+            assertEquals(now + 7_200_000, decide("CONFIRM_UPLOADED").earliest());
+            now += 7_200_000;
+            restartTwice();
+            assertThrows(IllegalArgumentException.class, () -> decide("CONFIRM_UPLOADED"));
+            sweep();
+            assertFalse(Files.exists(video), cleanup.files().toString());
+            assertEquals(0, count(QUERY));
+        }
+
+        @ParameterizedTest @ValueSource(strings={"deleted", "same", "replaced"})
+        void interruptedUnlinkRechecksIdentity(String stage) throws Exception {
+            success();
+            var claim = journal.store().claim(cleanup.files().get(0).cleanup(), now, 60_000).orElseThrow();
+            assertTrue(journal.store().intent(claim, now));
+            if (stage.equals("deleted")) Files.delete(video);
+            if (stage.equals("replaced")) Files.move(Files.writeString(dir.resolve("new"),"content"), video,
+                    StandardCopyOption.REPLACE_EXISTING);
+            restartTwice();
+            sweep();
+            restartTwice();
+            assertEquals(stage.equals("replaced"), Files.exists(video));
+            assertEquals(stage.equals("replaced") ? "UNKNOWN" : "SUCCEEDED", cleanup.files().get(0).status());
+        }
+
+        @Test void currentManifestCanRecoverDespiteCompletionTag() throws Exception {
+            info.setTags(List.of("下载完成", "RENAME"));
+            for (int i = 0; i < 2; i++) {
+                restartTwice();
+                downloads.registerCompletion(info, journal);
+            }
+            assertEquals(1, count(FILES));
+            assertEquals("READY", row("COPY").status());
+            assertNull(row("COPY").succeeded());
+            assertTrue(cleanup.due(Long.MAX_VALUE).isEmpty());
+            assertTrue(copy());
+            assertTrue(push());
+            restartTwice();
+            assertFalse(copy());
+            assertFalse(push());
+            assertEquals(1, count(COPY));
+            assertEquals(1, count(PUSH));
+        }
+
+        @Test void transientQbErrorDelaysOneCycle() throws Exception {
+            success();
+            local.script(INFO, "HTTP 503", "[]");
+            sweep();
+            assertTrue(Files.exists(video));
+            now += 299_999;
+            sweep();
+            assertTrue(Files.exists(video));
+            now++;
+            sweep();
+            assertFalse(Files.exists(video), cleanup.files().toString());
+        }
+
+        @Test void interruptedPauseWithUnknownOwnerRequiresReview() throws Exception {
+            register();
+            snapshot("uploading");
+            doThrow(new IllegalStateException()).when(qb).pause(any());
+            assertTrue(copy());
+            snapshot("pausedUP");
+            now += 7_200_000;
+            restartTwice();
+            verify(qb, never()).resume(any());
+            assertTrue(cleanup.files().get(0).pause().contains("REVIEW"));
+        }
+
+        @Test void unknownVideoDoesNotBlockSubtitleOrAuthorizeCleanup() throws Exception {
+            attachments();
+            var job = journal.take(StateStore.Kind.COPY, now).orElseThrow();
+            assertTrue(journal.intent(job, now));
+            restartTwice();
+            local.script(COPY, accepted("s", SUB));
+            assertTrue(copy());
+            poll();
+            assertEquals(1, count(COPY));
+            assertEquals(1, count(QUERY));
+            now += 8_000_000;
+            sweep();
+            assertTrue(Files.exists(video));
+            assertTrue(Files.exists(dir.resolve(SUB)));
+        }
+
+        @Test void legacyTagCannotScheduleEvenWithIdenticalLocalNames() throws Exception {
+            info.setHash("b".repeat(40)).setTags(List.of("下载完成", "RENAME"));
+            downloads.registerCompletion(info, journal);
+            restartTwice();
+            sweep();
+            assertEquals(1, cleanup.history().size());
+            assertTrue(cleanup.files().isEmpty());
+            assertTrue(local.calls().isEmpty());
+            assertTrue(Files.exists(video));
+        }
+
+        @Test void prebootModePersistsAndBlocksManualDispatch() throws Exception {
+            assertEquals(RecoveryMode.NORMAL, RecoveryMode.read(temp));
+            Path mode = Files.writeString(temp.resolve("recovery.mode"), "LOCAL\n");
+            for (int i=0; i<2; i++) {
+                var value = RecoveryMode.read(temp);
+                assertTrue(value.allows("login"));
+                assertTrue(value.allows("recoveryFiles"));
+                assertFalse(value.allows("refreshAll"));
+                assertFalse(value.allows("retryUpload"));
+                new TaskService().start(value);
+                assertFalse(TaskService.LOOP.get());
+                assertTrue(local.calls().isEmpty());
+            }
+            Files.writeString(mode, "typo");
+            assertThrows(java.io.IOException.class, () -> RecoveryMode.read(temp));
+        }
     }
 }

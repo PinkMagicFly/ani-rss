@@ -399,12 +399,23 @@ public final class StateStore {
                 """, kind.name(), event, episode, version, candidate, fileId, target));
     }
 
-    private static int recover(Connection db, long now) throws SQLException {
+    static int recover(Connection db, long now) throws SQLException {
         return update(db, """
-                UPDATE work SET status=CASE status WHEN 'INTENT' THEN 'UNKNOWN' ELSE 'READY' END,
-                error_kind=CASE WHEN kind='COPY' AND status='INTENT' THEN '提交结果未知' ELSE error_kind END,
+                UPDATE work SET status=CASE WHEN status='CLAIMED' OR kind='CLEANUP' THEN 'READY' ELSE 'UNKNOWN' END,
+                attempts=attempts-(status='CLAIMED' AND kind IN ('COPY','MESSAGE') AND attempts>0),
+                error_kind=CASE WHEN kind='COPY' AND status='INTENT' THEN '提交结果未知'
+                                WHEN kind='MESSAGE' AND status='INTENT' THEN '推送结果未知，请核对后补发'
+                                ELSE error_kind END,
                 token=NULL,lease_until=NULL WHERE status IN ('INTENT','CLAIMED') AND lease_until<=?
                 """, now);
+    }
+
+    /** Only at process startup or after draining the previous batch. No live lease can survive. */
+    public void restart() throws SQLException {
+        transaction(db -> {
+            recover(db, Long.MAX_VALUE);
+            return update(db, "UPDATE work SET token=NULL,lease_until=NULL WHERE kind='COPY' AND status='ACCEPTED' AND token IS NOT NULL");
+        });
     }
 
     public int recover(long now) throws SQLException {

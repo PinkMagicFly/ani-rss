@@ -319,7 +319,9 @@ public class TorrentUtil {
         }
 
         List<String> tags = torrentsInfo.getTags();
-        if (tags.contains(TorrentsTags.RENAME.getValue())) {
+        if (tags.contains(TorrentsTags.RENAME.getValue()) || tags.contains(TorrentsTags.DOWNLOAD_COMPLETE.getValue())
+                || torrentsInfo.getState() == TorrentsInfo.State.pausedUP
+                || torrentsInfo.getState() == TorrentsInfo.State.stoppedUP) {
             return;
         }
 

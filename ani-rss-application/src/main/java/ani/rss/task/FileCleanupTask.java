@@ -1,250 +1,156 @@
 package ani.rss.task;
 
-import ani.rss.commons.ExceptionUtils;
 import ani.rss.commons.FileUtils;
+import ani.rss.download.QbSnapshot;
 import ani.rss.entity.Ani;
-import ani.rss.entity.Config;
-import ani.rss.entity.LocalFileRecord;
-import ani.rss.entity.TorrentsInfo;
+import ani.rss.enums.NotificationTypeEnum;
+import ani.rss.service.DownloadCompletion;
 import ani.rss.service.DownloadService;
+import ani.rss.state.*;
+import ani.rss.state.CleanupJournal.FileRow;
 import ani.rss.util.other.AniUtil;
-import ani.rss.util.other.ConfigUtil;
 import ani.rss.util.other.TorrentUtil;
-import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.date.DateField;
-import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.thread.ThreadUtil;
-import cn.hutool.core.util.StrUtil;
-import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-import java.io.File;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
+import java.io.IOException;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributeView;
+import java.sql.SQLException;
+import java.time.Clock;
 import java.util.Objects;
-import java.util.Optional;
-import java.util.Set;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * 延时清理本地文件
- */
+import static ani.rss.util.other.ConfigUtil.CONFIG;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+
 @Slf4j
 @Component
 public class FileCleanupTask implements BaseTask {
-    private static final int SLEEP_MINUTES = 60;
-    private static final long AVOID_RSS_COLLISION_MILLIS = TimeUnit.MINUTES.toMillis(5);
+    private static final long PERIOD = 300_000;
+    private final DownloadService downloads;
 
-    @Resource
-    private DownloadService downloadService;
+    public FileCleanupTask(DownloadService downloads) { this.downloads = downloads; }
 
     @Override
-    public void accept(java.util.concurrent.atomic.AtomicBoolean loop) {
-        if (!TorrentUtil.login()) {
-            ThreadUtil.sleep(getLoopSleepMillis());
-            return;
-        }
-
+    public void accept(AtomicBoolean loop) {
         try {
-            List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
-            boolean sync = false;
-            for (Ani ani : AniUtil.ANI_LIST) {
-                if (!loop.get()) {
-                    return;
-                }
-                if (!Boolean.TRUE.equals(ani.getAutoDeleteLocalFilesEnable())) {
-                    continue;
-                }
-
-                Integer keepHours = ani.getAutoDeleteLocalFilesHours();
-                if (keepHours == null || keepHours <= 0) {
-                    continue;
-                }
-
-                String downloadPath = downloadService.getDownloadPath(ani);
-                File downloadDir = new File(downloadPath);
-                List<LocalFileRecord> records = Optional.ofNullable(ani.getAutoDeleteLocalFileRecords())
-                        .orElseGet(ArrayList::new);
-                ani.setAutoDeleteLocalFileRecords(records);
-                if (!downloadDir.exists() && records.isEmpty()) {
-                    continue;
-                }
-
-                Set<String> activePaths = new HashSet<>();
-                torrentsInfos.stream()
-                        .filter(torrentsInfo -> Objects.equals(downloadPath, torrentsInfo.getDownloadDir()))
-                        .forEach(torrentsInfo -> {
-                            List<String> names = Optional.ofNullable(torrentsInfo.getFiles())
-                                    .map(files -> files.get())
-                                    .orElse(List.of());
-                            for (String name : names) {
-                                if (StrUtil.isBlank(name)) {
-                                    continue;
-                                }
-                                activePaths.add(FileUtils.getAbsolutePath(downloadPath + "/" + name));
-                            }
-                        });
-
-                long expireTime = System.currentTimeMillis() - keepHours * 60L * 60 * 1000;
-                Set<String> deletedPaths = new HashSet<>();
-                if (downloadDir.exists()) {
-                    List<File> files = FileUtil.loopFiles(downloadDir, file -> file.isFile());
-                    for (File file : files) {
-                        String path = FileUtils.getAbsolutePath(file);
-                        if (!isSubPath(downloadPath, path)) {
-                            continue;
-                        }
-                        if (activePaths.contains(path)) {
-                            continue;
-                        }
-                        long lastModified = file.lastModified();
-                        if (lastModified > 0 && lastModified > expireTime) {
-                            continue;
-                        }
-                        if (!isAutoDeletePrimaryFile(file)) {
-                            continue;
-                        }
-                        log.info("订阅 {} 已到自动删除时间, 删除文件 {}", ani.getTitle(), file);
-                        deleteEpisodeFiles(file, activePaths, deletedPaths);
-                        sync = true;
-                    }
-                }
-
-                for (LocalFileRecord record : new ArrayList<>(records)) {
-                    String path = record.getPath();
-                    if (StrUtil.isBlank(path)) {
-                        records.remove(record);
-                        sync = true;
-                        continue;
-                    }
-                    path = FileUtils.getAbsolutePath(path);
-                    if (!isSubPath(downloadPath, path)) {
-                        // 超出当前订阅目录的记录不再继续追踪
-                        records.remove(record);
-                        sync = true;
-                        continue;
-                    }
-                    Long trackedAt = record.getTrackedAt();
-                    if (trackedAt == null || trackedAt > expireTime) {
-                        continue;
-                    }
-                    if (activePaths.contains(path)) {
-                        continue;
-                    }
-                    if (deletedPaths.contains(path)) {
-                        records.remove(record);
-                        sync = true;
-                        continue;
-                    }
-
-                    File file = new File(path);
-                    if (!file.exists()) {
-                        records.remove(record);
-                        sync = true;
-                        continue;
-                    }
-                    if (!file.isFile()) {
-                        records.remove(record);
-                        sync = true;
-                        continue;
-                    }
-                    String name = file.getName();
-                    if (!FileUtils.isVideoFormat(name) && !FileUtils.isSubtitleFormat(name)) {
-                        records.remove(record);
-                        sync = true;
-                        continue;
-                    }
-                    long lastModified = file.lastModified();
-                    if (lastModified > 0 && lastModified > expireTime) {
-                        continue;
-                    }
-
-                    log.info("订阅 {} 已到自动删除时间, 删除文件 {}", ani.getTitle(), file);
-                    deleteEpisodeFiles(file, activePaths, deletedPaths);
-                    records.remove(record);
-                    sync = true;
-                }
-            }
-            if (sync) {
-                AniUtil.sync();
-            }
+            run(new CleanupJournal(DownloadJournal.store()), Clock.systemUTC(), loop);
         } catch (Exception e) {
-            String message = ExceptionUtils.getMessage(e);
-            log.error(message, e);
+            log.warn("清理暂停，无法核对本地记录 {}", e.getClass().getSimpleName());
         }
-
-        ThreadUtil.sleep(getLoopSleepMillis());
+        ThreadUtil.sleep(PERIOD);
     }
 
-    private boolean isSubPath(String parent, String child) {
-        String normalizedParent = FileUtils.getAbsolutePath(parent);
-        String normalizedChild = FileUtils.getAbsolutePath(child);
-        return normalizedChild.equals(normalizedParent) || normalizedChild.startsWith(normalizedParent + "/");
-    }
-
-    private boolean isAutoDeletePrimaryFile(File file) {
-        return FileUtils.isVideoFormat(file.getName());
-    }
-
-    private void deleteEpisodeFiles(File primaryFile, Set<String> activePaths, Set<String> deletedPaths) {
-        File dir = primaryFile.getParentFile();
-        if (Objects.isNull(dir) || !dir.exists() || !dir.isDirectory()) {
-            deleteFile(primaryFile, deletedPaths);
-            return;
-        }
-
-        String mainName = FileUtil.mainName(primaryFile);
-        for (File file : FileUtils.listFiles(dir)) {
-            if (!file.isFile()) {
-                continue;
+    public void run(CleanupJournal journal, Clock clock, AtomicBoolean loop) throws SQLException {
+        long now = clock.millis();
+        var files = journal.due(now);
+        if (files.isEmpty()) return;
+        Boolean loggedIn = null;
+        for (FileRow row : files) {
+            if (!loop.get()) return;
+            try {
+                Path source = path(row);
+                if (row.interrupted() && !check(source, row, false)) {
+                    finish(journal, row, clock, false);
+                    continue;
+                }
+                if (!allowed(row, source, now) || !journal.eligible(row, now)) {
+                    journal.defer(row, "开关、保留期、回执或引用条件未满足", now + PERIOD);
+                    continue;
+                }
+                if (loggedIn == null) loggedIn = TorrentUtil.login();
+                String host = CONFIG.getDownloadToolHost();
+                if (!loggedIn || QbSnapshot.read(CONFIG).referenced(row.hash(), source, CONFIG)) {
+                    journal.defer(row, "qB 占用或无法确认", now + PERIOD);
+                    continue;
+                }
+                synchronized (AniUtil.class) {
+                    synchronized (LocalFiles.class) {
+                        if (!loop.get()) return;
+                        if (!Objects.equals(host, CONFIG.getDownloadToolHost()) || !allowed(row, source, now)
+                                || !journal.eligible(row, now)) {
+                            journal.defer(row, "清理条件已更改", now + PERIOD);
+                            continue;
+                        }
+                        if (!check(source, row, false)) throw new Changed();
+                        finish(journal, row, clock, true);
+                    }
+                }
+            } catch (Changed ex) {
+                journal.defer(row, "路径或文件身份变化，请人工核对", 0);
+            } catch (IOException | RuntimeException ex) {
+                journal.defer(row, "文件或 qB 核对失败 " + ex.getClass().getSimpleName(), now + PERIOD);
             }
-            String path = FileUtils.getAbsolutePath(file);
-            if (activePaths.contains(path)) {
-                continue;
+        }
+    }
+
+    private void finish(CleanupJournal journal, FileRow row, Clock clock, boolean remove) throws SQLException, IOException {
+        var store = journal.store();
+        var claim = store.claim(row.cleanup(), clock.millis(), 60_000).orElse(null);
+        if (claim == null || !store.intent(claim, clock.millis())) return;
+        if (remove && !check(path(row), row, true)) throw new Changed();
+        if (!store.complete(claim, remove ? "DELETED" : "ALREADY_ABSENT", clock.millis(), null))
+            throw new SQLException("清理回执写回失败");
+    }
+
+    private Path path(FileRow row) throws Changed {
+        Path root = Path.of(row.directory());
+        Path relative = Path.of(row.relative());
+        Path source = root.resolve(relative);
+        if (!root.isAbsolute() || root.getNameCount() == 0 || relative.isAbsolute() || !source.startsWith(root)
+                || row.relative().contains("\\") || row.relative().contains(":") || !relative.toString().equals(row.relative())
+                || !source.normalize().equals(source) || !source.toString().equals(row.source())
+                || !(row.role().equals("VIDEO") && FileUtils.isVideoFormat(row.relative())
+                  || row.role().equals("SUBTITLE") && FileUtils.isSubtitleFormat(row.relative()))) throw new Changed();
+        return source;
+    }
+
+    private boolean allowed(FileRow row, Path source, long now) {
+        Ani ani = downloads.findAniRefById(row.subscription()).orElse(null);
+        var channel = DownloadCompletion.enabled(NotificationTypeEnum.OPEN_LIST_UPLOAD);
+        if (ani == null || channel == null || !Boolean.TRUE.equals(ani.getUpload())
+                || !Boolean.TRUE.equals(ani.getAutoDeleteLocalFilesEnable()) || ani.getSeason() != row.season()
+                || !Objects.equals(ani.getOva(), "OVA".equals(row.type()))
+                || !downloads.getDownloadPath(ani, CONFIG, true).equals(row.directory())
+                || !"qBittorrent".equals(CONFIG.getDownloadToolType())) return false;
+        DownloadCompletion.map(channel, source);
+        Integer hours = ani.getAutoDeleteLocalFilesHours();
+        return hours != null && hours > 0 && row.earliest() != null
+                && now >= row.earliest() + Math.max(0L, hours - 2L) * 3_600_000L;
+    }
+
+    private static class Changed extends IOException {}
+
+    /** Traverse from the filesystem root using open directory handles, never following symlinks. */
+    private boolean check(Path source, FileRow row, boolean remove) throws IOException {
+        try (var root = Files.newDirectoryStream(source.getRoot())) {
+            if (!(root instanceof SecureDirectoryStream<Path> secure)) throw new IOException("缺少安全目录支持");
+            return check(secure, source, 0, row, remove);
+        }
+    }
+
+    private boolean check(SecureDirectoryStream<Path> dir, Path source, int depth, FileRow row, boolean remove)
+            throws IOException {
+        Path name = source.getName(depth);
+        var view = dir.getFileAttributeView(name, BasicFileAttributeView.class, NOFOLLOW_LINKS);
+        try {
+            var attrs = view.readAttributes();
+            if (depth + 1 < source.getNameCount()) {
+                if (!attrs.isDirectory()) throw new Changed();
+                try (var child = dir.newDirectoryStream(name, NOFOLLOW_LINKS)) {
+                    return check(child, source, depth + 1, row, remove);
+                }
             }
-            if (!isSameEpisodeFile(mainName, file)) {
-                continue;
-            }
-            deleteFile(file, deletedPaths);
+            if (!attrs.isRegularFile() || attrs.size() != row.size()
+                    || !DownloadCompletion.matches(row.identity(), DownloadCompletion.identity(source, row.size(), attrs)))
+                throw new Changed();
+            if (remove) dir.deleteFile(name);
+            return true;
+        } catch (NoSuchFileException e) {
+            if (depth + 1 == source.getNameCount()) return false;
+            throw e;
         }
-    }
-
-    private boolean isSameEpisodeFile(String mainName, File file) {
-        String name = file.getName();
-        if (FileUtils.isVideoFormat(name) || FileUtils.isSubtitleFormat(name)) {
-            return Objects.equals(FileUtil.mainName(name), mainName);
-        }
-        String extName = FileUtil.extName(name).toLowerCase();
-        if ("nfo".equals(extName) || "bif".equals(extName)) {
-            return Objects.equals(FileUtil.mainName(name), mainName);
-        }
-        return name.startsWith(mainName + "-thumb.");
-    }
-
-    private void deleteFile(File file, Set<String> deletedPaths) {
-        String path = FileUtils.getAbsolutePath(file);
-        log.info("删除文件 {}", file);
-        FileUtil.del(file);
-        deletedPaths.add(path);
-    }
-
-    private long getLoopSleepMillis() {
-        long now = System.currentTimeMillis();
-        long nextCleanupTime = DateUtil.date(now)
-                .offset(DateField.HOUR_OF_DAY, 1)
-                .setField(DateField.MINUTE, 0)
-                .setField(DateField.SECOND, 0)
-                .setField(DateField.MILLISECOND, 0)
-                .getTime();
-
-        Config config = ConfigUtil.CONFIG;
-        long rssDelay = RssTask.getLoopSleepMillis(config);
-        long rssWakeTime = now + rssDelay;
-        if (Math.abs(nextCleanupTime - rssWakeTime) < TimeUnit.MINUTES.toMillis(1)) {
-            nextCleanupTime += AVOID_RSS_COLLISION_MILLIS;
-        }
-        return Math.max(1_000L, nextCleanupTime - now);
     }
 }
