@@ -207,6 +207,9 @@ public class Ani implements Serializable {
     @Schema(description = "BGM 地址")
     private String bgmUrl;
 
+    @Schema(description = "用户指定的 TMDB 条目链接")
+    private String tmdbUrl;
+
     /**
      * 自定义下载位置
      */

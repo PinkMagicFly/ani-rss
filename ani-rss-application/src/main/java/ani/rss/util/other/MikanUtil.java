@@ -261,9 +261,10 @@ public class MikanUtil {
     }
 
     public static MikanInfo getMikanInfo(String bangumiId) {
-        URI host = URLUtil.getHost(URLUtil.url(getMikanHost()));
+        URI endpoint = URI.create(getMikanHost());
+        String host = endpoint.getScheme() + "://" + endpoint.getRawAuthority();
         String url = host + "/Home/Bangumi/" + bangumiId;
-        return HttpReq.get(url)
+        return HttpReq.get(url).timeout(5000)
                 .thenFunction(res -> {
                     MikanInfo mikanInfo = new MikanInfo();
 

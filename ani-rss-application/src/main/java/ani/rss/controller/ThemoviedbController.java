@@ -5,6 +5,7 @@ import ani.rss.entity.Ani;
 import ani.rss.entity.web.Result;
 import ani.rss.entity.web.ResultCode;
 import ani.rss.util.other.TmdbUtils;
+import ani.rss.util.other.SubscriptionMetadata;
 import cn.hutool.core.lang.Assert;
 import cn.hutool.core.util.StrUtil;
 import io.swagger.v3.oas.annotations.Operation;
@@ -23,7 +24,12 @@ public class ThemoviedbController extends BaseController {
     @Operation(summary = "获取TMDB标题")
     @PostMapping("/getThemoviedbName")
     public Result<Ani> getThemoviedbName(@RequestBody Ani ani) {
-        String themoviedbName = TmdbUtils.getFinalName(ani);
+        String themoviedbName;
+        try {
+            themoviedbName = SubscriptionMetadata.refreshName(ani);
+        } catch (RuntimeException failure) {
+            return Result.error("TMDB 资料暂不可用，已保留原值");
+        }
         Result<Ani> result = new Result<Ani>()
                 .setCode(ResultCode.HTTP_OK)
                 .setMessage("获取TMDB成功")

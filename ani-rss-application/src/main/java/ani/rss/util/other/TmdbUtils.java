@@ -100,13 +100,13 @@ public class TmdbUtils {
         Config config = ConfigUtil.CONFIG;
 
         boolean titleYear = config.getTitleYear();
-        if (titleYear) {
+        if (titleYear && tmdb.getDate() != null) {
             title = RenameUtil.renameDel(title, false);
             title = StrFormatter.format("{} ({})", title, DateUtil.year(tmdb.getDate()));
         }
 
         boolean tmdbId = config.getTmdbId();
-        if (tmdbId) {
+        if (tmdbId && StrUtil.isNotBlank(tmdb.getId())) {
             title = StrFormatter.format("{} [tmdbid={}]", title, tmdb.getId());
         }
         return RenameUtil.getName(title);

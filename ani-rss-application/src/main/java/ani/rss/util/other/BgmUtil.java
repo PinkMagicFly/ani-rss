@@ -5,7 +5,6 @@ import ani.rss.commons.GsonStatic;
 import ani.rss.entity.Ani;
 import ani.rss.entity.BgmInfo;
 import ani.rss.entity.Config;
-import ani.rss.service.DownloadService;
 import ani.rss.util.basic.HttpReq;
 import cn.hutool.core.convert.Convert;
 import cn.hutool.core.date.DateUtil;
@@ -14,7 +13,6 @@ import cn.hutool.core.net.url.UrlBuilder;
 import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.thread.ThreadUtil;
 import cn.hutool.core.util.*;
-import cn.hutool.extra.spring.SpringUtil;
 import cn.hutool.http.HttpRequest;
 import cn.hutool.http.HttpResponse;
 import cn.hutool.json.JSONUtil;
@@ -51,7 +49,7 @@ public class BgmUtil {
         String nameCn = bgmInfo.getNameCn();
         String title = StrUtil.blankToDefault(nameCn, name);
 
-        if (bgmJpName) {
+        if (bgmJpName && StrUtil.isNotBlank(name)) {
             title = name;
         }
 
@@ -77,7 +75,7 @@ public class BgmUtil {
 
         Date date = bgmInfo.getDate();
 
-        if (titleYear) {
+        if (titleYear && date != null) {
             title = StrFormatter.format("{} ({})", title, DateUtil.year(date));
         }
 
@@ -103,7 +101,7 @@ public class BgmUtil {
                 .addQuery("responseGroup", "small")
                 .toString();
 
-        HttpRequest httpRequest = HttpReq.get(url);
+        HttpRequest httpRequest = HttpReq.get(url).timeout(5000);
 
         return throttled(httpRequest)
                 .thenFunction(res -> {
@@ -152,10 +150,14 @@ public class BgmUtil {
         return ReUtil.get(regStr, bgmUrl, 2);
     }
 
+    public static String subjectForTemplate(Ani ani) {
+        return StrUtil.isBlank(ani.getBgmUrl()) ? "" : getSubjectId(ani);
+    }
+
     private static final int PAGE_SIZE = 200;
 
     private static JsonObject episodePage(String subjectId, int type, int offset, int limit) {
-        return throttled(HttpReq.get(host + "/v0/episodes"))
+        return throttled(HttpReq.get(host + "/v0/episodes").timeout(5000))
                 .form("subject_id", subjectId)
                 .form("type", type)
                 .form("limit", limit)
@@ -247,7 +249,7 @@ public class BgmUtil {
         BgmInfo previous = CacheUtils.get(key);
         if (isCache && previous != null) return previous;
         try {
-            BgmInfo info = throttled(HttpReq.get(host + "/v0/subjects/" + subjectId)).thenFunction(fun);
+            BgmInfo info = throttled(HttpReq.get(host + "/v0/subjects/" + subjectId).timeout(5000)).thenFunction(fun);
             Assert.isTrue(subjectId.equals(info.getId()), "Bangumi 条目不匹配");
             if (previous != null) {
                 if (score(info) == null) info.setRating(previous.getRating());
@@ -432,19 +434,26 @@ public class BgmUtil {
      * @param ani
      * @return
      */
-    public static Ani toAni(BgmInfo bgmInfo, Ani ani) {
-        Config config = ConfigUtil.CONFIG;
-        String bgmImage = config.getBgmImage();
-        // 使用tmdb标题
-        Boolean tmdb = config.getTmdb();
-
-        String title = BgmUtil.getFinalName(bgmInfo);
-
+    static void applySubject(BgmInfo bgmInfo, Ani ani) {
+        String bgmImage = ConfigUtil.CONFIG.getBgmImage();
         int eps = getEps(bgmInfo);
 
         BgmInfo.Images images = bgmInfo.getImages();
 
-        String image = images == null ? null : (String) ReflectUtil.getFieldValue(images, bgmImage);
+        String image = null;
+        if (images != null) {
+            image = switch (StrUtil.blankToDefault(bgmImage, "large")) {
+                case "small" -> images.getSmall();
+                case "grid" -> images.getGrid();
+                case "common" -> images.getCommon();
+                case "medium" -> images.getMedium();
+                default -> images.getLarge();
+            };
+            if (StrUtil.isBlank(image)) {
+                image = java.util.stream.Stream.of(images.getLarge(), images.getCommon(), images.getMedium(),
+                        images.getSmall(), images.getGrid()).filter(StrUtil::isNotBlank).findFirst().orElse("");
+            }
+        }
         Double score = score(bgmInfo);
         if (score != null) ani.setScore(score);
         if (eps > 0 && !Boolean.TRUE.equals(ani.getTotalEpisodeNumberLocked())) ani.setTotalEpisodeNumber(eps);
@@ -462,39 +471,15 @@ public class BgmUtil {
 
         ani
                 .setBgmUrl("https://bgm.tv/subject/" + bgmInfo.getId())
-                // 标题
-                .setTitle(title)
                 .setJpTitle(bgmInfo.getName())
                 // 季
                 .setSeason(bgmInfo.getSeason())
                 .setOva(ova);
         if (date != null) ani.setReleaseDate(date);
-
-        // 获取tmdb标题
-        String themoviedbName = TmdbUtils.getFinalName(ani);
-
-        // 是否使用tmdb标题
-        if (StrUtil.isNotBlank(themoviedbName) && tmdb) {
-            ani
-                    .setTitle(themoviedbName);
-        } else {
-            title = BgmUtil.getFinalName(bgmInfo, ani.getTmdb());
-            ani.setTitle(title);
-        }
-
-        // 下载位置
-        String downloadPath = SpringUtil.getBean(DownloadService.class).getDownloadPath(ani);
-
-        if (ova) {
-            // 剧场版默认不开启摸鱼检测
-            ani.setProcrastinating(false);
-        }
-
-        return ani
-                // tmdb 标题
-                .setThemoviedbName(themoviedbName)
-                .setDownloadPath(downloadPath);
     }
 
-
+    public static Ani toAni(BgmInfo bgmInfo, Ani ani) {
+        SubscriptionMetadata.merge(ani, "", null, bgmInfo, new ArrayList<>());
+        return ani;
+    }
 }

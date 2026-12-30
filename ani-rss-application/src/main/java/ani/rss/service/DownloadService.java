@@ -593,7 +593,7 @@ public class DownloadService {
         downloadPathTemplate = replaceWeek(downloadPathTemplate, ani);
 
         if (downloadPathTemplate.contains("${bgmId}")) {
-            String bgmId = preview ? RenameUtil.previewSubjectId(ani) : BgmUtil.getSubjectId(ani);
+            String bgmId = preview ? RenameUtil.previewSubjectId(ani) : BgmUtil.subjectForTemplate(ani);
             downloadPathTemplate = downloadPathTemplate.replace("${bgmId}", bgmId);
         }
 

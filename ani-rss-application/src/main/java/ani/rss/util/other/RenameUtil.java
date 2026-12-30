@@ -132,7 +132,7 @@ public class RenameUtil {
         if (!preview) renameTemplate = replaceEpisodeTitle(renameTemplate, renameEpisode, ani);
 
         if (renameTemplate.contains("${bgmId}")) {
-            String bgmId = preview ? previewSubjectId(ani) : BgmUtil.getSubjectId(ani);
+            String bgmId = preview ? previewSubjectId(ani) : BgmUtil.subjectForTemplate(ani);
             renameTemplate = renameTemplate.replace("${bgmId}", bgmId);
         }
 
@@ -274,6 +274,7 @@ public class RenameUtil {
      * @return 日语标题
      */
     public static String getJpTitle(Ani ani) {
+        if (StrUtil.isBlank(ani.getBgmUrl())) return StrUtil.blankToDefault(ani.getJpTitle(), ani.getTitle());
         return Opt.ofNullable(ani)
                 .map(Ani::getJpTitle)
                 .filter(StrUtil::isNotBlank)

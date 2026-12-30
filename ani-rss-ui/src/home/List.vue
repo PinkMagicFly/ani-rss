@@ -156,6 +156,10 @@ let openBgmUrl = (it) => {
     if (/^https?:\/\//i.test(it.bgmUrl)) window.open(it.bgmUrl, '_blank', 'noopener,noreferrer')
     return
   }
+  if (/^[1-9][0-9]*$/.test(it.tmdb?.id)) {
+    window.open(`https://www.themoviedb.org/${it.ova ? 'movie' : 'tv'}/${it.tmdb.id}`, '_blank', 'noopener,noreferrer')
+    return
+  }
   if (it.title.length) {
     let title = it.title.replace(/ ?\((19|20)\d{2}\)/g, "").trim()
     title = title.replace(/ ?\[tmdbid=(\d+)]/g, "").trim()

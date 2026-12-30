@@ -1,6 +1,5 @@
 package ani.rss.util.other;
 
-import ani.rss.commons.GsonStatic;
 import ani.rss.entity.*;
 import ani.rss.state.LocalFiles;
 import ani.rss.state.Settings;
@@ -11,10 +10,8 @@ import cn.hutool.core.io.resource.ResourceUtil;
 import cn.hutool.core.lang.Assert;
 import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.core.util.URLUtil;
 import cn.hutool.crypto.SecureUtil;
 import cn.hutool.http.HttpUtil;
-import cn.hutool.json.JSONUtil;
 import lombok.extern.slf4j.Slf4j;
 import wushuo.tmdb.api.entity.Tmdb;
 
@@ -71,34 +68,27 @@ public class AniUtil {
         ANI_LIST.addAll(next);
     }
 
-    /**
-     * 获取动漫信息
-     *
-     * @param url
-     * @return
-     */
-    public static Ani getAni(String url, String type, String bgmUrl) {
+    public static Ani getAni(String url, String type, String bgmUrl, String tmdbUrl, String title, List<String> notes) {
         Config config = ConfigUtil.CONFIG;
         type = StrUtil.blankToDefault(type, "mikan");
-        String subgroupId = MikanUtil.getSubgroupId(url);
-
-        Ani ani = AniUtil.createAni();
-        ani.setUrl(url.trim());
-
+        String subject = SubscriptionMetadata.bangumi(bgmUrl);
+        var link = SubscriptionMetadata.tmdb(tmdbUrl);
+        Ani ani = createAni().setUrl(url.trim()).setType(type).setSubgroup("未知字幕组");
         if ("mikan".equals(type)) {
             try {
-                MikanUtil.getMikanInfo(ani, subgroupId);
-            } catch (Exception e) {
-                throw new RuntimeException("获取失败");
+                MikanUtil.getMikanInfo(ani, MikanUtil.getSubgroupId(url));
+            } catch (RuntimeException e) {
+                if (subject.isEmpty() && link == null && StrUtil.isBlank(title))
+                    throw new SubscriptionMetadata.InputError("蜜柑资料暂不可用，请提供条目链接或名称");
+                notes.add("蜜柑资料暂不可用，请核对字幕组");
             }
-        } else {
-            ani.setBgmUrl(bgmUrl)
-                    .setSubgroup("未知字幕组");
         }
-
-        BgmInfo bgmInfo = BgmUtil.getBgmInfo(ani, true);
-
-        BgmUtil.toAni(bgmInfo, ani);
+        if (!subject.isEmpty()) {
+            if (StrUtil.isNotBlank(ani.getBgmUrl()) && !subject.equals(SubscriptionMetadata.bangumi(ani.getBgmUrl())))
+                notes.add("已采用手填 Bangumi 链接，请核对蜜柑关联");
+            ani.setBgmUrl(subject);
+        }
+        SubscriptionMetadata.fill(ani, title, link, notes);
 
         // 只下载最新集
         Boolean downloadNew = config.getDownloadNew();
@@ -139,7 +129,6 @@ public class AniUtil {
             standbyRssList.add(copyStandbyRss);
         }
 
-        log.debug("获取到动漫信息 {}", JSONUtil.formatJsonStr(GsonStatic.toJson(ani)));
         if (ani.getOva()) {
             return ani;
         }
@@ -183,32 +172,39 @@ public class AniUtil {
      * @return
      */
     public static String saveJpg(String coverUrl, Boolean isOverride) {
+        File dir = new File(ConfigUtil.getConfigDir(), "files");
+        String fallback = "cover.png";
         synchronized (LocalFiles.class) {
-            File configDir = ConfigUtil.getConfigDir();
-            FileUtil.mkdir(configDir + "/files/");
-
-            // 默认空图片
-            String cover = "cover.png";
-            if (!FileUtil.exist(configDir + "/files/" + cover)) {
-                byte[] bytes = ResourceUtil.readBytes("image/cover.png");
-                FileUtil.writeBytes(bytes, configDir + "/files/" + cover);
+            File defaultImage = new File(dir, fallback);
+            if (!defaultImage.isFile()) FileUtil.writeBytes(ResourceUtil.readBytes("image/cover.png"), defaultImage);
+        }
+        if (StrUtil.isBlank(coverUrl)) return fallback;
+        String hash = SecureUtil.md5(coverUrl);
+        String suffix;
+        try {
+            var uri = java.net.URI.create(coverUrl);
+            if (uri.getHost() == null || !("https".equalsIgnoreCase(uri.getScheme())
+                    || "http".equalsIgnoreCase(uri.getScheme()))) return fallback;
+            suffix = FileUtil.extName(uri.getPath());
+        } catch (IllegalArgumentException e) {
+            return fallback;
+        }
+        if (!suffix.matches("(?i)jpe?g|png|webp|gif")) suffix = "jpg";
+        String filename = hash.charAt(0) + "/" + hash + "." + suffix;
+        File file = new File(dir, filename);
+        if (file.isFile() && !isOverride) return filename;
+        // Only hold the snapshot lock during the atomic local update, never during a CDN timeout.
+        try {
+            byte[] bytes;
+            try (var res = HttpReq.get(coverUrl).timeout(5000).executeAsync()) {
+                HttpReq.assertStatus(res);
+                bytes = res.bodyStream().readNBytes(8 * 1024 * 1024 + 1);
             }
-            if (StrUtil.isBlank(coverUrl)) {
-                return cover;
-            }
-            String filename = SecureUtil.md5(coverUrl);
-            filename = filename.charAt(0) + "/" + filename + "." + FileUtil.extName(URLUtil.getPath(coverUrl));
-            FileUtil.mkdir(configDir + "/files/" + filename.charAt(0));
-            File file = new File(configDir + "/files/" + filename);
-            if (file.exists() && !isOverride) {
-                return filename;
-            }
-            try {
-                byte[] bytes = HttpReq.get(coverUrl).thenFunction(res -> {
-                    HttpReq.assertStatus(res);
-                    return res.bodyBytes();
-                });
-                if (bytes.length == 0) throw new java.io.IOException("封面为空");
+            if (bytes.length > 8 * 1024 * 1024 || !isImage(bytes))
+                throw new java.io.IOException("封面无效");
+            synchronized (LocalFiles.class) {
+                if (file.isFile() && !isOverride) return filename;
+                Files.createDirectories(file.toPath().getParent());
                 var temp = Files.createTempFile(file.toPath().getParent(), ".cover-", ".tmp");
                 try {
                     Files.write(temp, bytes);
@@ -217,12 +213,20 @@ public class AniUtil {
                 } finally {
                     Files.deleteIfExists(temp);
                 }
-                return filename;
-            } catch (Exception e) {
-                log.warn("封面更新失败，保留已有图片 {}", e.getClass().getSimpleName());
-                return file.exists() ? filename : cover;
             }
+            return filename;
+        } catch (Exception e) {
+            log.warn("封面更新失败，保留已有图片 {}", e.getClass().getSimpleName());
+            return file.isFile() ? filename : fallback;
         }
+    }
+
+    private static boolean isImage(byte[] bytes) {
+        if (bytes.length < 12) return false;
+        String signature = new String(bytes, 0, 12, StandardCharsets.ISO_8859_1);
+        return signature.startsWith("\377\330\377") || signature.startsWith("\211PNG\r\n\032\n")
+                || signature.startsWith("GIF87a") || signature.startsWith("GIF89a")
+                || (signature.startsWith("RIFF") && signature.endsWith("WEBP"));
     }
 
     /**

@@ -447,12 +447,16 @@ public class AniController extends BaseController {
         }
         url = URLUtil.decode(url, "utf-8");
         try {
-            Ani newAni = AniUtil.getAni(url, type, bgmUrl);
-            return Result.success(newAni);
+            List<String> notes = new ArrayList<>();
+            Ani newAni = AniUtil.getAni(url, type, bgmUrl, dto.getTmdbUrl(), dto.getTitle(), notes);
+            Result<Ani> result = Result.success(newAni);
+            if (!notes.isEmpty()) result.setMessage(String.join("。", notes));
+            return result;
+        } catch (SubscriptionMetadata.InputError e) {
+            return Result.error(e.getMessage());
         } catch (Exception e) {
-            String message = ExceptionUtils.getMessage(e);
-            log.error(message, e);
-            return Result.error("RSS解析失败 {}", message);
+            log.warn("RSS 解析失败 {}", e.getClass().getSimpleName());
+            return Result.error("RSS 解析失败，请核对订阅资料");
         }
     }
 

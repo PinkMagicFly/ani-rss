@@ -17,4 +17,10 @@ public class RssToAniDTO implements Serializable {
 
     @Schema(description = "BGM 地址", defaultValue = "https://bgm.tv/subject/544109")
     private String bgmUrl;
+
+    @Schema(description = "TMDB 剧集、季或电影链接")
+    private String tmdbUrl;
+
+    @Schema(description = "可选的手填名称")
+    private String title;
 }

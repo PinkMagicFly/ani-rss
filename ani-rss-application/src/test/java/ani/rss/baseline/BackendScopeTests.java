@@ -277,12 +277,14 @@ class BackendScopeTests {
         CONFIG.setTmdbId(true);
         assertEquals("Orbit [tmdbid=123]", TmdbUtils.getFinalName("Orbit",
                 new wushuo.tmdb.api.entity.Tmdb().setId("123")));
-        local.script("GET /cover.jpg", "first", "HTTP 503");
+        local.script("GET /cover.png", "COVER_PNG", "HTTP 503");
         try (var config = mockStatic(ConfigUtil.class, CALLS_REAL_METHODS)) {
             config.when(ConfigUtil::getConfigDir).thenReturn(root.toFile());
-            String cover = AniUtil.saveJpg(local.base + "/cover.jpg");
-            assertEquals(cover, AniUtil.saveJpg(local.base + "/cover.jpg", true));
-            assertEquals("first", Files.readString(root.resolve("files").resolve(cover)));
+            String cover = AniUtil.saveJpg(local.base + "/cover.png");
+            assertEquals(cover, AniUtil.saveJpg(local.base + "/cover.png", true));
+            assertNotEquals("cover.png", cover);
+            assertArrayEquals(Files.readAllBytes(Path.of("src/main/resources/image/cover.png")),
+                    Files.readAllBytes(root.resolve("files").resolve(cover)));
         }
     }
 }

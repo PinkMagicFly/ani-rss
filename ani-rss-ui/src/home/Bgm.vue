@@ -14,7 +14,7 @@
         <el-table-column prop="id" label="id" width="80"/>
         <el-table-column label="封面" width="120">
           <template #default="it">
-            <AuthImage :alt="list[it.$index]['name']" :src="img(list[it.$index]['images']['large'])" height="100px"
+            <AuthImage v-if="list[it.$index].images?.large" :alt="list[it.$index]['name']" :src="img(list[it.$index]['images']['large'])" height="100px"
                  width="78px"/>
           </template>
         </el-table-column>

@@ -8,6 +8,7 @@ import ani.rss.util.other.AniUtil;
 import ani.rss.util.other.BgmUtil;
 import ani.rss.util.other.ConfigUtil;
 import cn.hutool.core.thread.ThreadUtil;
+import cn.hutool.core.util.StrUtil;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -39,7 +40,7 @@ public class BgmTask implements BaseTask {
                 return;
             }
             Boolean enable = ani.getEnable();
-            if (!enable) {
+            if (!enable || (StrUtil.isBlank(ani.getBgmUrl()) && (StrUtil.isNotBlank(ani.getTmdbUrl()) || !"mikan".equals(ani.getType())))) {
                 continue;
             }
             try {

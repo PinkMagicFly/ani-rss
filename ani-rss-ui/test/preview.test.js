@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 import * as tasks from '../src/js/tasks.js'
 import * as config from '../src/js/config.js'
+import * as aniHelpers from '../src/js/ani.js'
 import {newSubscription, overrides, validSchedule, subscriptionData} from '../src/js/ani.js'
 import {logEntry} from '../src/js/logs.js'
 import {setImmediate} from 'node:timers/promises'
@@ -21,6 +22,8 @@ async function setup(name, props, http, onMounted) {
     ['vue', {ref, computed, watch, onMounted}],
     ['element-plus', {ElMessage: {success() {}, warning() {}, error() {}}, ElMessageBox: {confirm: async () => {}}}],
     ['@/js/config.js', config],
+    ['@/js/ani.js', aniHelpers],
+    ...['Mikan', 'Ani', 'Bgm', 'AuthImage'].map(name => ['./' + name + '.vue', {default: {}}]),
     ['@/js/tasks.js', tasks],
     ['@/other/Popconfirm.vue', {default: {}}],
     ['@/js/http.js', http]
@@ -389,4 +392,62 @@ test('上传与两种消息认证分别校验缺失字段', () => {
   assert.equal(config.missingFields(row, false), '')
   assert.match(config.missingFields({...row, serverChanType: 'SERVER_CHAN_3'}, false), /API URL/)
   assert.match(config.missingFields(row, true), /上传目录/)
+})
+
+test('添加订阅保留手填名称和两条链接，读取期间只请求一次', async () => {
+  const calls = []
+  const view = await setup('Add', {}, {rssToAni: async data => {
+    calls.push(data)
+    return {data: {...data, title: '手填', image: 'https://image.tmdb.org/t/p/w342/s.jpg', cover: 'local.jpg'}}
+  }})
+  view.show()
+  const input = view.input.value
+  Object.assign(input, {type:'other', title:' 手填 ', url:' https://fixture.invalid/rss ', tmdbUrl:' https://tmdb.org/tv/1 '})
+  view.selectSubject({id: 19, nameCn:'另一名称'})
+  await Promise.all([view.getRss(), view.getRss()])
+  assert.deepEqual({...calls[0]}, {type:'other', url:'https://fixture.invalid/rss', title:'手填',
+    bgmUrl:'https://bgm.tv/subject/19', tmdbUrl:'https://tmdb.org/tv/1'})
+  assert.equal(calls.length, 1)
+  assert.equal(view.coverLabel(view.ani.value),'TMDB 封面')
+  assert.equal(view.ani.value.title,'手填')
+  assert.equal(view.busy.value,false)
+})
+
+test('其他 RSS 可以只给 TMDB，失败保留输入，重开清空草稿', async () => {
+  let attempts = 0
+  const view = await setup('Add', {}, {rssToAni: async data => {
+    if (!attempts++) throw Error('timeout')
+    return {data: {...data, title:'Orbit', cover:'cover.png'}, message:'未取得封面'}
+  }})
+  view.show()
+  Object.assign(view.input.value, {type:'other',url:'https://fixture.invalid'})
+  await view.getRss()
+  assert.equal(attempts,0)
+  view.input.value.tmdbUrl = 'https://tmdb.org/movie/411'
+  await view.getRss()
+  assert.equal(view.busy.value,false)
+  assert.equal(view.ani.value,null)
+  assert.equal(view.input.value.tmdbUrl,'https://tmdb.org/movie/411')
+  await view.getRss()
+  assert.equal(view.coverLabel(view.ani.value),'暂无封面')
+  assert.equal(view.notice.value,'未取得封面')
+  view.show()
+  assert.equal(view.input.value.tmdbUrl,'')
+  assert.equal(view.ani.value,null)
+})
+
+test('蜜柑选组后可补两条链接，保留字幕组规则', async () => {
+  let calls = 0
+  const view = await setup('Add', {}, {rssToAni: async data => {
+    calls++
+    return {data: {...data, title:'Orbit', image:'https://lain.bgm.tv/image.png', cover:'local.png'}}
+  }})
+  view.show()
+  view.mikanCallback({url:'https://fixture.invalid/rss', group:'Orbit', match:'["1080"]'})
+  assert.equal(calls,0)
+  Object.assign(view.input.value, {bgmUrl:'https://bgm.tv/subject/19',tmdbUrl:'https://tmdb.org/tv/1'})
+  await view.getRss()
+  assert.equal(view.coverLabel(view.ani.value),'Bangumi 封面')
+  assert.equal(view.ani.value.tmdbUrl,'https://tmdb.org/tv/1')
+  assert.deepEqual([...view.ani.value.match],['{{Orbit}}:1080'])
 })

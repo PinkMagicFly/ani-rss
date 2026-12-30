@@ -12,15 +12,15 @@
               <el-input v-model:model-value="props.ani.title" style="width: 100%"/>
             </div>
             <div class="change-title-button">
-              <el-button :loading="getBgmNameLoading"
+              <el-button :disabled="!ani.bgmUrl" :loading="getBgmNameLoading"
                          bg
                          icon="DocumentAdd" text @click="getBgmName">
-                使用Bangumi
+                使用 Bangumi
               </el-button>
               <el-button @click="props.ani.title = ani.themoviedbName"
                          icon="DocumentAdd"
                          :disabled="props.ani.title === ani.themoviedbName || !ani.themoviedbName?.length" bg text>
-                使用TMDB
+                使用 TMDB
               </el-button>
             </div>
           </div>
@@ -34,13 +34,13 @@
                          type="primary"
                          :href="`https://www.themoviedb.org/${props.ani.ova ? 'movie' : 'tv'}/${props.ani.tmdb.id}`"
                          target="_blank">
-                  {{ props.ani.themoviedbName }}
+                  {{ props.ani.themoviedbName || 'TMDB #' + props.ani.tmdb.id }}
                 </el-link>
                 <span v-else>{{ props.ani.themoviedbName }}</span>
               </div>
             </div>
             <div style="width: 4px;"></div>
-            <el-button icon="Refresh" bg text @click="getThemoviedbName" :loading="getThemoviedbNameLoading"/>
+            <el-button title="手动获取 TMDB 标题" icon="Refresh" bg text @click="getThemoviedbName" :loading="getThemoviedbNameLoading"/>
           </div>
         </el-form-item>
         <el-form-item v-if="!props.ani.ova && props.ani.tmdb" label="剧集组">
@@ -50,8 +50,8 @@
             <el-button bg icon="Menu" text @click="tmdbGroupRef?.show"/>
           </div>
         </el-form-item>
-        <el-form-item label="BgmUrl">
-          <el-input v-model:model-value="props.ani.bgmUrl" placeholder="https://xxx.xxx"/>
+        <el-form-item label="Bangumi">
+          <el-input v-model:model-value="props.ani.bgmUrl" placeholder="https://bgm.tv/subject/123"/>
         </el-form-item>
         <el-form-item label="主 RSS">
           <div style="width: 100%;" class="flex">
@@ -350,6 +350,7 @@ let getThemoviedbName = () => {
         props.ani['themoviedbName'] = res.data['themoviedbName']
         props.ani['tmdb'] = res.data['tmdb']
       })
+      .catch(() => ElMessage.warning('已保留原 TMDB 信息'))
       .finally(() => {
         getThemoviedbNameLoading.value = false
       })

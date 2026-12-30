@@ -84,8 +84,8 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
             if (queue != null) {
                 String reply = queue.poll();
                 if (reply == null || "DROP".equals(reply)) return;
-                if ("TIMEOUT".equals(reply)) {
-                    try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
+                if ("TIMEOUT".equals(reply) || "METADATA_TIMEOUT".equals(reply)) {
+                    try { Thread.sleep("METADATA_TIMEOUT".equals(reply) ? 6500 : 2000); } catch (InterruptedException ignored) {}
                     return;
                 }
                 if (reply.startsWith("HTTP ")) {
@@ -95,7 +95,8 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
                 if (route.equals("GET /trackers")) exchange.getResponseHeaders().set("Content-Type", "text/plain");
                 if (exchange.getRequestHeaders().containsKey("Authorization") && path.startsWith("/v0/"))
                     requests.merge("unexpected Authorization", 1, Integer::sum);
-                byte[] bytes = reply.getBytes(UTF_8);
+                byte[] bytes = "COVER_PNG".equals(reply) ? Files.readAllBytes(Path.of("src/main/resources/image/cover.png"))
+                        : reply.getBytes(UTF_8);
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);
                 return;

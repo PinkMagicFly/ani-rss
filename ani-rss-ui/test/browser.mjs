@@ -44,11 +44,15 @@ async function check(browser, width) {
   page.setDefaultTimeout(5000)
   const errors = [], requests = []
   let mode = 'NORMAL', empty = false, fail = true, archive, imported = false, first = true
-  let video
+  let video, added
   let ani = structuredClone(series)
   let config = {...configData, rssDownloadRuleTemplates: templates, proxy: true, proxyHost: 'localhost',
     downloadToolHost: 'http://localhost:8080', version: 'demo', uploadSettings: [{enable: false, openListUploadPath: '/cloud'}],
     messageSettings: [{enable: false, serverChanType: 'SERVER_CHAN', statusList: ['OMIT']}]}
+  if (process.env.BUILD_INFO) {
+    config.buildInfo = readFileSync(process.env.BUILD_INFO, 'utf8').trim()
+    config.version = config.buildInfo.split('\n')[0].split('=')[1]
+  }
   page.on('pageerror', e => errors.push(e.message))
   page.on('console', msg => { if (['error','warning'].includes(msg.type())) errors.push(msg.text()) })
 
@@ -83,6 +87,16 @@ async function check(browser, width) {
       case 'config': return json(url.search ? {weekShow:true, showPlaylist:true, scoreShow:true} : config)
       case 'testNotification':
         if (!['OPEN_LIST_UPLOAD','SERVER_CHAN'].includes(request.postDataJSON().notificationType)) errors.push('channel')
+        return json(null)
+      case 'rssToAni': {
+        const body = request.postDataJSON()
+        assert.equal(body.bgmUrl, 'https://bgm.tv/subject/99111')
+        assert.equal(body.tmdbUrl, 'https://www.themoviedb.org/tv/411')
+        return json({...aniData, ...body, id:'draft', cover:'orbit.png', image:'https://image.tmdb.org/t/p/w342/fixture.jpg',
+          title:'环轨', tmdb:{id:'411', name:'Orbit'}, themoviedbName:'Orbit'})
+      }
+      case 'addAni':
+        added = request.postDataJSON()
         return json(null)
       case 'listAni': return json(empty ? [] : [ani, {...series, id: 'long', title: '很长的番剧标题'.repeat(12)},
         {...series, id: 'ova', title: '星海纪行 · 特别篇', ova: true, score: 8.4}])
@@ -219,6 +233,12 @@ async function check(browser, width) {
     await shot('logs')
     await close()
     await button('设置').click()
+    if (process.env.BUILD_INFO) {
+      await tab('版本')
+      await page.getByText('ANI-RSS ' + config.version, {exact:true}).waitFor()
+      assert.equal(await page.locator('p.build').innerText(), config.buildInfo)
+      await shot('release')
+    }
     await tab('RSS 模板')
     await page.locator('.rule-template-card').first().waitFor()
     assert.equal(await page.locator('.rule-template-card').count(),17)
@@ -251,6 +271,29 @@ async function check(browser, width) {
     assert.equal(requests.filter(k => k === 'testNotification').length, 2)
     assert.equal(ani.offset, -27)
     assert.equal(ani.customUploadPathTarget, '/cloud/Orbit')
+    await button('添加').click()
+    await page.getByText('添加订阅', {exact:true}).click()
+    await page.getByText('其他 RSS', {exact:true}).click()
+    await page.getByPlaceholder('粘贴单部作品的 RSS 链接').fill('https://fixture.invalid/rss')
+    await page.getByPlaceholder('https://bgm.tv/subject/123').fill('https://bgm.tv/subject/99111')
+    await page.getByPlaceholder('剧集、季或电影链接（可选）').fill('https://www.themoviedb.org/tv/411')
+    await shot('metadata')
+    await button('读取资料').click()
+    await page.getByText('TMDB 封面').waitFor()
+    await page.locator('.summary img[src^="blob:"]').waitFor()
+    await shot('metadata-result')
+    await button('修改链接').click()
+    assert.equal(await page.getByPlaceholder('https://bgm.tv/subject/123').inputValue(), 'https://bgm.tv/subject/99111')
+    await button('读取资料').click()
+    await page.getByText('TMDB 封面').waitFor()
+    await button('确定', page.getByRole('dialog', {name:'添加订阅'})).click()
+    await button('读取资料').waitFor({state:'hidden'})
+    await page.getByText('TMDB 封面').waitFor({state:'hidden'})
+    assert.equal(added.tmdb.id,'411')
+    assert.equal(added.title,'环轨')
+    assert.equal(added.bgmUrl,'https://bgm.tv/subject/99111')
+    assert.equal(added.cover,'orbit.png')
+    assert.equal(requests.filter(k => k === 'addAni').length,1)
     mode = 'LOCAL'
     const start = requests.length
     await page.reload()

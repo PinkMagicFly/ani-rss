@@ -1,6 +1,16 @@
-# ani-rss v1.9 候选版本
+# ani-rss v1.10 候选版本
 
-从 [v1.8](BASELINE-v1.8.md) 升级。基线源码提交为 `60fe6c39ec1d9ed6f0e7a66a63ae25ddca4add02`，旧运行镜像记录 Maven 3.0.24、build_info 68cb7f51。精确回退请使用原镜像 ID 和同批旧数据。v1.9 仅验证 linux/amd64 隔离环境。生产单集和晚间链路仍需单独验证。
+从 [v1.8](BASELINE-v1.8.md) 升级。基线源码提交为 `60fe6c39ec1d9ed6f0e7a66a63ae25ddca4add02`，旧运行镜像记录 Maven 3.0.24、build_info 68cb7f51。精确回退请使用原镜像 ID 和同批旧数据。v1.10 仅验证 linux/amd64 隔离环境。生产单集和晚间链路仍需单独验证。
+
+## v1.10 添加订阅
+
+从 [v1.9](https://github.com/PinkMagicFly/ani-rss/releases/tag/v1.9) 继续。蜜柑与其他 RSS 都可以同时给出 Bangumi、TMDB 链接。先点「读取资料」，核对封面、名称和季号后再保存。手填名称优先。修改链接会回到第一步重新生成草稿。
+
+- Bangumi 支持 bgm.tv、bangumi.tv 和 chii.in 的 /subject/编号。蜜柑可沿用页面关联。手填链接优先于蜜柑关联。只有名称时先在 Bangumi 搜索，选取唯一的同名条目。
+- TMDB 接受 /tv/编号、/tv/编号/season/季号 和 /movie/编号，支持标题后缀和语言参数。只给 TMDB 链接时按该条目读取。双链接时优先使用 Bangumi。名称与封面已有值时只保留 TMDB 关联，不请求 TMDB。旧配置中的自动使用 TMDB 标题开关不再覆盖此顺序。编辑页仍可手动获取和选用 TMDB 标题。
+- 缺名称或封面时，先按提供的 TMDB ID 补缺。没有 TMDB 链接时才按名称搜索，自动匹配要求唯一、标题相同且符合动画筛选。无法区分同名作品时请填写条目链接。服务返回的 ID 必须与请求一致。两个站点的 ID 互不通用，无法自动证明两条链接属于同一作品，请在确认前核对。
+- 保留 Bangumi 已有的名称、评分、日期与集数。仅在补缺时顺带使用 TMDB 已返回的基础字段，剧集数只取对应季。不会为演员、海报集、背景或媒体库文件发请求。封面按需缓存一张，使用 [TMDB 的图片路径规则](https://developer.themoviedb.org/docs/image-basics)。下载失败或内容不符合图片格式时可回退，已有本地封面不因失败而删除。
+- `POST /api/rssToAni` 新增可选 `title` 和 `tmdbUrl`，沿用 `bgmUrl`。返回草稿和缺失提示，不创建下载。保存时保留规范化的显式链接，不保存其查询参数。旧订阅无须补填。没有可用名称时需手填。尚未用真实站点验证跨境超时或限流。
 
 ## 变化与兼容
 
@@ -16,21 +26,21 @@
 ```bash
 set -eu
 repo=PinkMagicFly/ani-rss
-git clone --branch v1.9 --single-branch https://github.com/$repo.git source
-gh release download v1.9 -R "$repo" -p ani-rss-v1.9-image.tar.gz -p SHA256SUMS -p manifest.json
+git clone --branch v1.10 --single-branch https://github.com/$repo.git source
+gh release download v1.10 -R "$repo" -p ani-rss-v1.10-image.tar.gz -p SHA256SUMS -p manifest.json
 sha256sum -c SHA256SUMS
 test "$(git -C source rev-parse HEAD)" = "$(jq -r .commit manifest.json)"
 id=$(jq -r .imageId manifest.json)
-if ! docker image inspect ani-rss:v1.9 >/dev/null 2>&1; then
-  docker image load -i ani-rss-v1.9-image.tar.gz
+if ! docker image inspect ani-rss:v1.10 >/dev/null 2>&1; then
+  docker image load -i ani-rss-v1.10-image.tar.gz
 fi
-test "$(docker image inspect ani-rss:v1.9 --format '{{.Id}}')" = "$id"
+test "$(docker image inspect ani-rss:v1.10 --format '{{.Id}}')" = "$id"
 docker image inspect "$id" --format '{{json .Config.Labels}}'
 ```
 
 ## 从干净提交构建
 
-根 POM 和子模块使用同一 v1.x 版本。下一版用 `./new_version.sh v1.10` 更新，核对远端标签未被占用后提交。使用全新检出目录、JDK 25、Maven 3.9、Python 3.10+ 和 Docker BuildKit。前端插件安装 Node 25.2.1、pnpm 10.33.0，按锁文件安装。首次运行需准备好 Maven、pnpm 缓存及基础镜像，离线复跑可设置 `MAVEN_ARGS=-o` 和 `npm_config_offline=true`。基础镜像按 Dockerfile 中摘要固定。
+根 POM 和子模块使用同一 v1.x 版本。下一版用 `./new_version.sh v1.11` 更新，核对远端标签未被占用后提交。使用全新检出目录、JDK 25、Maven 3.9、Python 3.10+ 和 Docker BuildKit。前端插件安装 Node 25.2.1、pnpm 10.33.0，按锁文件安装。首次运行需准备好 Maven、pnpm 缓存及基础镜像，离线复跑可设置 `MAVEN_ARGS=-o` 和 `npm_config_offline=true`。基础镜像按 Dockerfile 中摘要固定。
 
 ```bash
 ./package.sh

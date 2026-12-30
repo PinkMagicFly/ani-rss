@@ -1,6 +1,6 @@
 # ANI-RSS
 
-[v1.9 构建、发布与兼容说明](UPDATE.md) · [后端变化](BACKEND-09.md) · [界面与操作](UI-10.md)
+[v1.10 双源资料、构建与兼容说明](UPDATE.md) · [后端变化](BACKEND-09.md) · [界面与操作](UI-10.md)
 
 ## 历史部署手册（v1.8）
 
@@ -170,7 +170,7 @@ PeerBanHelper 接本机 qB：
 
 ## 6. ani-rss 镜像构建
 
-v1.9 的独立构建、离线加载与核验步骤见 [发布说明](UPDATE.md)。以下 Compose 为历史示例。新旧版本分别使用匹配的数据副本。
+v1.10 的独立构建、离线加载与核验步骤见 [发布说明](UPDATE.md)。以下 Compose 为历史示例。新旧版本分别使用匹配的数据副本。
 
 ## 7. ani-rss、qB、PBH 的 compose
 
