@@ -219,6 +219,9 @@ public final class Settings {
 
     static String configJson(Config config) {
         JsonObject json = GSON.toJsonTree(config).getAsJsonObject();
+        // Release metadata comes from the running JAR, never from a saved form or backup.
+        json.remove("version");
+        json.remove("buildInfo");
         // Keep schemaVersion=1 readable by the earlier split-list reader.
         for (String key : List.of("uploadSettings", "messageSettings")) {
             for (JsonElement entry : json.getAsJsonArray(key)) {

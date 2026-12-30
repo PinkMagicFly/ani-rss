@@ -1,5 +1,6 @@
 package ani.rss.commons;
 
+import cn.hutool.core.io.resource.ResourceUtil;
 import cn.hutool.core.util.XmlUtil;
 import org.w3c.dom.Element;
 
@@ -13,6 +14,11 @@ public final class MavenUtils {
 
     public static String getVersion() {
         return VERSION;
+    }
+
+    public static String getBuildInfo() {
+        if (MavenUtils.class.getResource("/build_info") == null) return "";
+        return ResourceUtil.readUtf8Str("build_info").strip();
     }
 
     private static String localVersion() {

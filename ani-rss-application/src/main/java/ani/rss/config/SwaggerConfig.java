@@ -27,7 +27,7 @@ public class SwaggerConfig {
         info.title("ANI-RSS")
                 .contact(new Contact())
                 .description("基于RSS自动追番、订阅、下载")
-                .version("v" + version)
+                .version(version)
                 .license(license);
 
         ExternalDocumentation externalDocumentation = new ExternalDocumentation()

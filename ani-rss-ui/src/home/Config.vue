@@ -30,7 +30,7 @@
           <Backup v-else-if="tab === '备份'" v-model:busy="importing"/>
           <div v-else>
             <h3>ANI-RSS {{ config.version }}</h3>
-            <p>{{ config.buildInfo }}</p>
+            <p v-if="config.buildInfo" class="build">{{ config.buildInfo }}</p>
           </div>
         </div>
         <el-empty v-else-if="!loading" description="设置读取失败"><el-button @click="show">重试</el-button></el-empty>
@@ -123,6 +123,7 @@ defineExpose({show})
 </script>
 
 <style scoped>
+.build { white-space: pre-line; font-family: monospace; }
 .pane { padding: 6px 10px; overflow-wrap: anywhere; }
 .action { display: flex; justify-content: end; margin-top: 16px; }
 </style>

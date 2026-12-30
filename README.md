@@ -1,4 +1,8 @@
-# ANI-RSS 使用手册
+# ANI-RSS
+
+[v1.9 构建、发布与兼容说明](UPDATE.md) · [后端变化](BACKEND-09.md) · [界面与操作](UI-10.md)
+
+## 历史部署手册（v1.8）
 
 [v1.8 基线、隔离回归测试与回滚说明](BASELINE-v1.8.md)
 
@@ -166,33 +170,7 @@ PeerBanHelper 接本机 qB：
 
 ## 6. ani-rss 镜像构建
 
-### 6.1 使用 Maven 镜像构建 jar
-
-当前服务器已有 Maven 镜像：
-
-```text
-maven:3.9-eclipse-temurin-25-libatomic
-```
-
-构建命令：
-
-```bash
-docker run --rm --network host \
-  -e CI=true \
-  -v /root/ani-rss:/workspace \
-  -v /root/.m2:/root/.m2 \
-  -w /workspace \
-  maven:3.9-eclipse-temurin-25-libatomic \
-  mvn -B -DskipTests package --file pom.xml
-```
-
-### 6.2 构建 ani-rss 镜像
-
-```bash
-docker build -f /root/ani-rss/docker/Dockerfile \
-  -t ani-rss:custom \
-  /root/ani-rss
-```
+v1.9 的独立构建、离线加载与核验步骤见 [发布说明](UPDATE.md)。以下 Compose 为历史示例。新旧版本分别使用匹配的数据副本。
 
 ## 7. ani-rss、qB、PBH 的 compose
 

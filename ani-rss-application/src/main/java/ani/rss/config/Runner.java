@@ -41,9 +41,8 @@ public class Runner implements ApplicationRunner {
     public void run(@NonNull ApplicationArguments args) {
         try {
             initialize();
-            String version = MavenUtils.getVersion();
-            log.info("version {}", version);
-
+            String build = MavenUtils.getBuildInfo();
+            log.info("ANI-RSS {}", build.isEmpty() ? MavenUtils.getVersion() : build.replace('\n', ' '));
 
             for (String ip : NetUtil.localIpv4s()) {
                 InetSocketAddress inetSocketAddress = new InetSocketAddress(ip, Integer.parseInt(port));

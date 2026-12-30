@@ -25,7 +25,6 @@ import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.codec.Base64;
 import cn.hutool.core.date.LocalDateTimeUtil;
 import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.io.resource.ResourceUtil;
 import cn.hutool.core.lang.Assert;
 import cn.hutool.core.text.StrFormatter;
 import cn.hutool.core.util.*;
@@ -61,18 +60,6 @@ public class ConfigController extends BaseController {
     @Resource
     private ClearService clearService;
 
-    /**
-     * 构建信息
-     */
-    public String buildInfo() {
-        String buildInfo = "";
-        try {
-            buildInfo = ResourceUtil.readUtf8Str("build_info");
-        } catch (Exception ignored) {
-        }
-        return buildInfo;
-    }
-
     @Auth
     @Operation(summary = "获取设置")
     @PostMapping("/config")
@@ -83,7 +70,7 @@ public class ConfigController extends BaseController {
                     .setShowPlaylist(c.getShowPlaylist()).setShowLastDownloadTime(c.getShowLastDownloadTime()));
         }
         String version = MavenUtils.getVersion();
-        String buildInfo = buildInfo();
+        String buildInfo = MavenUtils.getBuildInfo();
         Config config = ObjectUtil.clone(ConfigUtil.CONFIG);
         config.getLogin().setPassword("");
         config.setVersion(version)

@@ -161,7 +161,7 @@ class BackendScopeTests {
             assertEquals(7.3, failed.getScore());
             assertEquals(15, failed.getTotalEpisodeNumber());
             assertEquals(8.4, BgmUtil.score(BgmUtil.getBgmInfo("90901", true)));
-            assertNotEquals("unknown", new AboutController().about().getData().version());
+            assertTrue(new AboutController().about().getData().version().matches("v1[.][0-9]+"));
             assertEquals(Set.of("version"), GSON.toJsonTree(new AboutController().about().getData()).getAsJsonObject().keySet());
             assertEquals(Map.of("GET /trackers", 1, "POST /api/v2/app/version", 1, "POST /api/v2/auth/login", 1,
                     "GET /api/v2/app/preferences", 1, "POST /api/v2/app/setPreferences", 1,

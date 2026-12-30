@@ -5,7 +5,7 @@
 
     <groupId>ani.rss</groupId>
     <artifactId>ani-rss</artifactId>
-    <version>3.0.24</version>
+    <version>v1.9</version>
 
     <name>ani-rss</name>
     <inceptionYear>2025</inceptionYear>
@@ -37,7 +37,7 @@
             <dependency>
                 <groupId>ani.rss</groupId>
                 <artifactId>ani-rss-ui</artifactId>
-                <version>${project.parent.version}</version>
+                <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.springdoc</groupId>

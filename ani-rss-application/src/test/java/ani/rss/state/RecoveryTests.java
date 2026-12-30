@@ -49,6 +49,16 @@ class RecoveryTests {
         }
     }
 
+    @Test void savedSettingsCannotCarryAnOldReleaseIdentity() throws Exception {
+        var config = batch().config().setVersion("3.0.24").setBuildInfo("68cb7f51");
+        files.saveConfig(config);
+        var json = read(root.resolve(CONFIG)).getAsJsonObject();
+        assertFalse(json.has("version"));
+        assertFalse(json.has("buildInfo"));
+        assertEquals(1, json.get("schemaVersion").getAsInt());
+        assertEquals(config.getBatchId(), batch().config().getBatchId());
+    }
+
     @Test void templateAndOverrideRoundTrip() throws Exception {
         var before = batch();
         var config = before.config();

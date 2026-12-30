@@ -5,7 +5,7 @@
     <parent>
         <groupId>ani.rss</groupId>
         <artifactId>ani-rss</artifactId>
-        <version>3.0.24</version>
+        <version>v1.9</version>
     </parent>
 
     <artifactId>ani-rss-application</artifactId>
@@ -146,6 +146,7 @@
                 <directory>src/main/resources</directory>
                 <excludes>
                     <exclude>**/*.exe</exclude>
+                    <exclude>build_info</exclude>
                 </excludes>
             </resource>
         </resources>
@@ -171,24 +172,10 @@
                             <executable>bash</executable>
                             <arguments>
                                 <argument>./generate-resources.sh</argument>
+                                <argument>${project.version}</argument>
+                                <argument>${project.build.outputDirectory}</argument>
                             </arguments>
                             <workingDirectory>${project.basedir}</workingDirectory>
-                        </configuration>
-                    </execution>
-                    <execution>
-                        <id>generate-md5sum</id>
-                        <phase>package</phase>
-                        <goals>
-                            <goal>java</goal>
-                        </goals>
-                        <configuration>
-                            <mainClass>ani.rss.build.Md5Sum</mainClass>
-                            <systemProperties>
-                                <systemProperty>
-                                    <key>basedir</key>
-                                    <value>${project.basedir}</value>
-                                </systemProperty>
-                            </systemProperties>
                         </configuration>
                     </execution>
                 </executions>
