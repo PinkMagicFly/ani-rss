@@ -1,116 +1,47 @@
 <template>
-  <EpisodeProgress ref="progress"/>
+  <EpisodeProgress ref="progress" :mode="mode"/>
+  <Preview ref="preview" :ani="selected" :readonly="restricted"/>
   <Edit ref="refEdit"/>
   <PlayList ref="playList"/>
   <Cover ref="refCover"/>
   <Del ref="refDel"/>
-  <BgmRate ref="bgmRateRef"/>
   <div class="list-container" v-loading="loading">
     <el-scrollbar class="hide-scrollbar">
       <div class="list-content">
-        <template v-for="weekItem in weekList">
-          <div v-show="searchList(weekItem.i).length">
-            <h2 class="list-week-title" v-if="weekItem['label'].length">
-              {{ weekItem['label'] }}
-            </h2>
-            <div class="grid-container">
-              <div v-for="item in searchList(weekItem['i'])" v-if="searchList(weekItem['i']).length">
-                <el-card shadow="never">
-                  <div class="list-card-content">
-                    <div class="list-card-image-container">
-                      <img :src="`api/file?filename=${item['cover']}&s=${authorization}`" height="130" width="92"
-                           :alt="item.title"
-                           class="list-card-image"
-                           @click="refCover?.show(item)"/>
-                    </div>
-                    <div class="list-card-info">
-                      <div class="list-card-info-inner">
-                        <div class="flex">
-                          <el-tooltip :content="item.title" placement="top">
-                            <el-text :line-clamp="1"
-                                     @click="openBgmUrl(item)"
-                                     class="list-card-title"
-                                     truncated>
-                              {{ item.title }}
-                            </el-text>
-                          </el-tooltip>
-                        </div>
-                        <div class="list-card-score-container" v-if="scoreShow">
-                          <h4 class="list-card-score" @click="bgmRateRef?.show(item)">
-                            {{ item['score'].toFixed(1) }}
-                          </h4>
-                        </div>
-                        <el-text v-else
-                                 line-clamp="2"
-                                 size="small"
-                                 class="list-card-url">
-                          {{ decodeURLComponentSafe(item.url) }}
-                        </el-text>
-                        <div class="list-card-tags"
-                             :class="isNotMobile ? 'gtc3' : 'gtc2'"
-                        >
-                          <el-tag>
-                            第 {{ item.season }} 季
-                          </el-tag>
-                          <el-tag type="success" v-if="item.enable">
-                            已启用
-                          </el-tag>
-                          <el-tag type="info" v-else>
-                            未启用
-                          </el-tag>
-                          <el-tag type="info">
-                            <el-tooltip :content="item['subgroup']">
-                              <el-text line-clamp="1" size="small" class="list-card-subgroup">
-                                {{ item['subgroup'] ? item['subgroup'] : '未知字幕组' }}
-                              </el-text>
-                            </el-tooltip>
-                          </el-tag>
-                          <el-tooltip :content="item.progressSummary || '查看逐集进度'">
-                            <el-button size="small" type="warning" plain @click="progress.show(item)">
-                              {{ item.progressLabel || '逐集进度' }}
-                            </el-button>
-                          </el-tooltip>
-                          <el-tag type="danger" v-if="item.ova">
-                            ova
-                          </el-tag>
-                          <el-tag type="danger" v-else>
-                            tv
-                          </el-tag>
-                          <el-tag v-if="item.standbyRssList.length > 0">
-                            备用RSS
-                          </el-tag>
-                        </div>
-                        <el-text v-if="item['lastDownloadTime'] && item.lastDownloadFormat" size="small"
-                                 type="info">
-                          {{ item.lastDownloadFormat }}
-                        </el-text>
-                      </div>
-                      <div class="list-card-actions">
-                        <el-button text @click="playList?.show(item)" bg v-if="showPlaylist">
-                          <el-icon>
-                            <Files/>
-                          </el-icon>
-                        </el-button>
-                        <div class="list-card-spacer" v-if="showPlaylist"></div>
-                        <el-button bg text @click="refEdit?.show(item)">
-                          <el-icon>
-                            <EditIcon/>
-                          </el-icon>
-                        </el-button>
-                        <div class="list-card-spacer"></div>
-                        <el-button type="danger" text @click="refDel?.show([item])" bg>
-                          <el-icon>
-                            <Delete/>
-                          </el-icon>
-                        </el-button>
-                      </div>
-                    </div>
-                  </div>
-                </el-card>
+        <el-empty v-if="!loading && !weekList.some(day => searchList(day.i).length)" description="暂无符合条件的订阅"/>
+        <section v-for="day in weekList" :key="day.i">
+          <h3 v-if="day.label && searchList(day.i).length">{{ day.label }}</h3>
+          <div class="grid">
+            <article v-for="item in searchList(day.i)" :key="item.id">
+              <div class="card">
+                <AuthImage v-if="!restricted && item.cover" :src="'api/file?filename=' + encodeURIComponent(item.cover)"
+                           :alt="item.title" width="78" height="112" @click="refCover.show(item)"/>
+                <div class="info">
+                  <button class="title" :title="item.title" @click="openBgmUrl(item)">{{ item.title }}</button>
+                  <p>{{ item.ova ? 'OVA' : '第 ' + item.season + ' 季' }} · {{ item.subgroup || '未知字幕组' }}
+                    <span v-if="scoreShow"> · {{ item.score > 0 ? item.score.toFixed(1) + ' 分' : '暂无评分' }}</span>
+                  </p>
+                  <p>{{ item.enable ? '追更中' : '已暂停' }} · {{ item.upload ? '自动上传' : '仅本地' }} · {{ item.message ? '通知开' : '通知关' }}</p>
+                  <p v-if="item.lastDownloadTime && item.lastDownloadFormat">{{ item.lastDownloadFormat }}</p>
+                  <p v-if="overrides(item)">覆盖 {{ overrides(item) }}</p>
+                  <p v-if="item.torrentBans?.length || item.episodeBans?.length || item.notDownload?.length">
+                    禁种 {{ item.torrentBans?.length || 0 }} · 整集禁下 {{ item.episodeBans?.join('、') || '无' }}
+                    <span v-if="item.notDownload?.length"> · 旧命名号 {{ item.notDownload.join('、') }}</span>
+                  </p>
+                </div>
               </div>
-            </div>
+              <p class="summary">{{ item.progressSummary }}</p>
+              <div class="actions">
+                <el-button type="primary" size="small" plain @click="progress.show(item)">{{ item.progressLabel || '逐集进度' }}</el-button>
+                <el-button link :disabled="restricted && mode !== 'MANUAL'" @click="showPreview(item)">预览</el-button>
+                <el-button link v-if="showPlaylist" :disabled="restricted" @click="playList.show(item)">播放</el-button>
+                <el-button link :disabled="restricted" @click="refEdit.show(item)">编辑</el-button>
+                <el-button link v-if="mode === 'MANUAL'" :loading="refreshing === item.id" :disabled="!!refreshing" @click="refresh(item)">刷新</el-button>
+                <el-button link type="danger" :disabled="restricted" @click="refDel.show([item])">删除</el-button>
+              </div>
+            </article>
           </div>
-        </template>
+        </section>
         <div class="list-bottom-spacer"></div>
       </div>
     </el-scrollbar>
@@ -119,49 +50,47 @@
 
 <script setup>
 import EpisodeProgress from "./EpisodeProgress.vue"
-const progress = ref()
-import {onMounted, ref} from "vue";
-import {Delete, Edit as EditIcon, Files} from "@element-plus/icons-vue"
+import {computed, nextTick, onMounted, onUnmounted, ref} from "vue";
+import {ElMessage} from 'element-plus'
+import AuthImage from './AuthImage.vue'
+import Preview from './Preview.vue'
+import {overrides} from '@/js/ani.js'
 import Edit from "./Edit.vue";
 import PlayList from "@/play/PlayList.vue";
 import Cover from "./Cover.vue";
 import Del from "./Del.vue";
-import BgmRate from "./BgmRate.vue";
 import formatTime from "@/js/format-time.js";
-import {authorization, isNotMobile} from "@/js/global.js";
-import {config, listAni} from "@/js/http.js";
+import {displayConfig, listAni, refreshAni} from "@/js/http.js";
 
-const defaultWeekList = [
-  {
-    i: 1,
-    label: '星期日'
-  },
-  {
-    i: 7,
-    label: '星期六'
-  },
-  {
-    i: 6,
-    label: '星期五'
-  },
-  {
-    i: 5,
-    label: '星期四'
-  },
-  {
-    i: 4,
-    label: '星期三'
-  },
-  {
-    i: 3,
-    label: '星期二'
-  },
-  {
-    i: 2,
-    label: '星期一'
-  },
-]
-const weekList = ref(defaultWeekList)
+const progress = ref()
+const restricted = computed(() => props.mode !== 'NORMAL')
+const preview = ref(), selected = ref({}), refreshing = ref()
+async function showPreview(item) {
+  selected.value = JSON.parse(JSON.stringify(item))
+  await nextTick()
+  preview.value.show()
+}
+async function refresh(item) {
+  if (refreshing.value) return
+  refreshing.value = item.id
+  try {
+    ElMessage.success((await refreshAni(item)).message)
+    getList()
+  } catch {
+    ElMessage.warning('刷新失败')
+  } finally {
+    refreshing.value = undefined
+  }
+}
+const days = ['日', '一', '二', '三', '四', '五', '六']
+const weekList = computed(() => {
+  if (!weekShow.value) return [{i: 1, label: ''}]
+  const today = new Date().getDay()
+  return days.map((_, index) => {
+    const day = (today - index + 7) % 7
+    return {i: day + 1, label: '星期' + days[day]}
+  })
+})
 
 const refEdit = ref()
 const refDel = ref()
@@ -170,7 +99,6 @@ const playList = ref()
 const scoreShow = ref(false)
 const showPlaylist = ref(false)
 const refCover = ref()
-const bgmRateRef = ref()
 
 const searchList = (week) => {
   const text = props.title.trim()
@@ -183,68 +111,38 @@ const searchList = (week) => {
       .filter(it => {
         let {title, pinyin, pinyinInitials} = it
         return title.indexOf(text) > -1 ||
-            pinyin.indexOf(text) > -1 ||
-            pinyinInitials.indexOf(text) > -1;
+            pinyin?.indexOf(text) > -1 ||
+            pinyinInitials?.indexOf(text) > -1;
       });
 }
 
 const list = ref([])
 const weekShow = ref(false)
 
-const getList = () => {
+let revision = 0
+async function getList() {
+  const current = ++revision
   loading.value = true
-
-  config()
-      .then(res => {
-        showPlaylist.value = res.data.showPlaylist
-        weekShow.value = res.data.weekShow
-        scoreShow.value = res.data.scoreShow
-        if (weekShow.value) {
-          weekList.value = defaultWeekList;
-
-          // 1表示周日，2表示周一
-          let day = new Date().getDay() + 1
-
-          let currentDay = weekList.value.find(it => it.i === day)
-          let currentDayIndex = weekList.value.indexOf(currentDay)
-
-          weekList.value = weekList.value
-              .slice(currentDayIndex, weekList.value.length)
-              .concat(weekList.value.slice(0, currentDayIndex))
-        } else {
-          weekList.value = [{i: 1, label: ''}];
-        }
-        let showLastDownloadTime = res.data['showLastDownloadTime']
-        listAni()
-            .then(res => {
-              if (showLastDownloadTime) {
-                list.value = res.data.map(it => {
-                  return {...it, lastDownloadFormat: formatTime(it['lastDownloadTime'])}
-                })
-              } else {
-                list.value = res.data
-              }
-              updateGridLayout()
-            })
-            .finally(() => {
-              loading.value = false
-            })
-      })
-}
-
-let updateGridLayout = () => {
-  const app = document.querySelector('#app');
-  let gridColumns = Math.max(1, Math.floor(app.offsetWidth / 400));
-
-  const el = document.documentElement
-  el.style.setProperty('--grid-columns', gridColumns)
+  try {
+    const [{data: display}, {data}] = await Promise.all([displayConfig(), listAni()])
+    if (current !== revision) return
+    showPlaylist.value = display.showPlaylist
+    weekShow.value = display.weekShow
+    scoreShow.value = display.scoreShow
+    list.value = display.showLastDownloadTime
+        ? data.map(item => ({...item, lastDownloadFormat: formatTime(item.lastDownloadTime)})) : data
+  } catch {
+    if (current === revision) ElMessage.warning('订阅读取失败')
+  } finally {
+    if (current === revision) loading.value = false
+  }
 }
 
 onMounted(() => {
-  window.addEventListener('resize', updateGridLayout);
   window.$reLoadList = getList
   getList()
 })
+onUnmounted(() => { delete window.$reLoadList })
 
 let yearMonth = () => {
   return new Set(list.value
@@ -254,8 +152,8 @@ let yearMonth = () => {
 }
 
 let openBgmUrl = (it) => {
-  if (it.bgmUrl.length) {
-    window.open(it.bgmUrl)
+  if (it.bgmUrl?.length) {
+    if (/^https?:\/\//i.test(it.bgmUrl)) window.open(it.bgmUrl, '_blank', 'noopener,noreferrer')
     return
   }
   if (it.title.length) {
@@ -265,19 +163,12 @@ let openBgmUrl = (it) => {
   }
 }
 
-let decodeURLComponentSafe = (str) => {
-  return decodeURIComponent(str.replace('+', ' '));
-}
-
 defineExpose({
   yearMonth
 })
 
 let props = defineProps({
-  currentPage: {
-    type: Number,
-    default: 1
-  },
+  mode: String,
   title: String,
   filter: Function
 })
@@ -285,107 +176,19 @@ let props = defineProps({
 </script>
 
 <style scoped>
-.grid-container {
-  display: grid;
-  grid-gap: 8px;
-  width: 100%;
-  grid-template-columns: repeat(var(--grid-columns), 1fr);
-}
-
-.list-container {
-  height: 100%;
-  overflow: hidden;
-}
-
-.list-content {
-  margin: 0 10px;
-}
-
-.list-week-title {
-  margin: 16px 0 8px 4px;
-}
-
-.list-card-content {
-  display: flex;
-  width: 100%;
-  align-items: center;
-}
-
-.list-card-image-container {
-  height: 100%;
-}
-
-.list-card-image {
-  border-radius: var(--el-border-radius-base);
-  cursor: pointer;
-}
-
-.list-card-info {
-  flex-grow: 1;
-  position: relative;
-}
-
-.list-card-info-inner {
-  margin-left: 8px;
-}
-
-.list-card-title {
-  width: 200px;
-  line-height: 1.6;
-  letter-spacing: 0.0125em;
-  font-weight: 500;
-  font-size: 0.97em;
-  cursor: pointer;
-  color: var(--el-text-color-primary);
-}
-
-.list-card-score-container {
-  margin-bottom: 8px;
-}
-
-.list-card-score {
-  color: #E800A4;
-  cursor: pointer;
-}
-
-.list-card-url {
-  max-width: 300px;
-}
-
-.list-card-tags {
-  width: 180px;
-  display: grid;
-  grid-gap: 4px;
-}
-
-.list-card-subgroup {
-  max-width: 60px;
-  color: var(--el-color-info);
-}
-
-.list-card-actions {
-  display: flex;
-  align-items: flex-end;
-  justify-content: flex-end;
-  flex-direction: column;
-  position: absolute;
-  right: 0;
-  bottom: 0;
-}
-
-.list-card-spacer {
-  height: 5px;
-}
-
-.list-bottom-spacer {
-  height: 8px;
-}
-
-.gtc3 {
-  grid-template-columns: repeat(3, 1fr);
-}
-
-.gtc2 {
-  grid-template-columns: repeat(2, 1fr);
-}
+.list-container { flex: 1; min-height: 0; }
+.list-content { padding: 0 8px 24px; }
+h3 { margin: 18px 0 10px; font-size: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,365px),1fr)); gap: 14px; }
+article { display: flex; flex-direction: column; border-radius: 14px; padding: 16px; border: 1px solid var(--el-border-color); overflow-wrap: anywhere; }
+.card { flex: 1; display: flex; gap: 14px; }
+img { cursor: pointer; border-radius: 7px; object-fit: cover; }
+.info { min-width: 0; }
+.title { text-align: left; background: none; border: 0; cursor: pointer; font-weight: 600; font-size: 16px;
+  line-height: 1.5; color: var(--el-text-color-primary); display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+p { margin-top: 5px; color: var(--el-text-color-regular); font-size: 13px; line-height: 1.6; }
+.summary { padding: 8px 10px; border-radius: 8px; background: var(--el-fill-color-light); margin: 12px 0; }
+.actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+.actions .el-button { margin: 0; }
 </style>

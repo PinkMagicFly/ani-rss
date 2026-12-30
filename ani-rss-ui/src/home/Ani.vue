@@ -3,9 +3,9 @@
   <StandbyRss ref="standbyRss" :ani="props.ani"/>
   <Mikan ref="mikanRef" @callback="mikanCallback"/>
   <TmdbGroup ref="tmdbGroupRef" :ani="props.ani"/>
-  <div style="height: 500px;">
+  <div style="height: 500px;" :inert="okLoading">
     <el-scrollbar style="padding: 0 12px;" height="500" ref="scrollbar">
-      <el-form label-width="auto">
+      <el-form class="subscription-form" label-width="auto" @submit.prevent>
         <el-form-item label="标题">
           <div style="width: 100%;">
             <div>
@@ -19,7 +19,7 @@
               </el-button>
               <el-button @click="props.ani.title = ani.themoviedbName"
                          icon="DocumentAdd"
-                         :disabled="props.ani.title === ani.themoviedbName || !ani.themoviedbName.length" bg text>
+                         :disabled="props.ani.title === ani.themoviedbName || !ani.themoviedbName?.length" bg text>
                 使用TMDB
               </el-button>
             </div>
@@ -72,12 +72,12 @@
         <el-form-item label="RSS 计划">
           <div style="width: 100%;">
             <div>
-              <el-switch v-model="props.ani.customRssScheduleEnable"/>
+              <el-switch v-model="props.ani.customRssScheduleEnable" :disabled="!validSchedule(ani) && !ani.customRssScheduleEnable"/>
+              <el-text v-if="!validSchedule(ani)" size="small">请选择星期和时间后启用</el-text>
             </div>
             <div style="display: flex; width: 100%; margin-top: 6px;">
               <el-select
                   v-model="props.ani.rssScheduleWeeks"
-                  :disabled="!props.ani.customRssScheduleEnable"
                   collapse-tags
                   collapse-tags-tooltip
                   multiple
@@ -95,7 +95,6 @@
             <div style="display: flex; width: 100%; margin-top: 6px;">
               <el-time-picker
                   v-model="props.ani.rssScheduleTime"
-                  :disabled="!props.ani.customRssScheduleEnable"
                   format="HH:mm"
                   placeholder="选择时间"
                   value-format="HH:mm"
@@ -148,15 +147,16 @@
             <el-radio-group :disabled="props.ani.ova"
                             :model-value="props.ani.offsetScope || 'BOTH'"
                             @update:model-value="value => props.ani.offsetScope = value">
-              <el-radio-button label="BOTH">全部</el-radio-button>
-              <el-radio-button label="RENAME">仅文件</el-radio-button>
-              <el-radio-button label="EPISODE">仅episode</el-radio-button>
+              <el-radio-button value="BOTH">全部</el-radio-button>
+              <el-radio-button value="RENAME">仅文件</el-radio-button>
+              <el-radio-button value="EPISODE">仅标记</el-radio-button>
             </el-radio-group>
           </div>
         </el-form-item>
         <el-form-item label="总集数">
           <div class="form-item-flex">
-            <el-input-number v-model:model-value="props.ani.totalEpisodeNumber"/>
+            <el-input-number v-model:model-value="props.ani.totalEpisodeNumber" :min="0"/>
+            <el-checkbox v-model="ani.totalEpisodeNumberLocked">锁定总集数，跳过自动和强制更新</el-checkbox>
           </div>
         </el-form-item>
         <el-form-item label="匹配">
@@ -186,7 +186,43 @@
             </div>
           </div>
         </el-form-item>
-        <el-form-item label="自定义路径">
+        <el-form-item label="其它">
+          <el-checkbox v-model="props.ani.omit" label="遗漏检测"/>
+          <el-checkbox v-model="props.ani.downloadNew" label="只下载最新集"/>
+          <el-checkbox v-model="props.ani['procrastinating']" label="摸鱼检测"/>
+        </el-form-item>
+        <el-form-item label="自动上传">
+          <el-switch v-model="ani.upload"/>
+          <span class="hint">{{ ani.upload ? channelHint(settings, true, ani) : '本订阅保留本地文件' }}</span>
+        </el-form-item>
+        <el-form-item label="消息通知">
+          <el-switch v-model="ani.message"/>
+          <span class="hint">{{ ani.message ? channelHint(settings, false) : '本订阅不发送消息' }}</span>
+        </el-form-item>
+        <el-form-item label="文件清理">
+          <div style="width: 100%;">
+            <div>
+              <el-switch v-model="props.ani.autoDeleteLocalFilesEnable"/>
+            </div>
+            <div style="display: flex; width: 100%;">
+              <el-input-number
+                  v-model="props.ani.autoDeleteLocalFilesHours"
+                  :disabled="!props.ani.autoDeleteLocalFilesEnable"
+                  :min="2"/>
+              <div style="width: 8px;"/>
+              <el-text class="mx-1" size="small">
+                本集全部文件确认上传后保留的小时数，至少 2 小时。只清理已登记且无占用的视频和字幕。
+              </el-text>
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model:model-value="props.ani.enable"/>
+        </el-form-item>
+        <details>
+          <summary>高级设置 · {{ overrides(ani) ? '已覆盖 ' + overrides(ani) : '使用全局默认值' }}</summary>
+          <p>关闭对应开关即可恢复全局默认值。折叠会保留所有设置。</p>
+        <el-form-item label="下载目录">
           <div style="width: 100%;">
             <div>
               <el-switch v-model:model-value="props.ani.customDownloadPath"/>
@@ -206,7 +242,7 @@
             </div>
           </div>
         </el-form-item>
-        <el-form-item label="自定义上传">
+        <el-form-item label="上传目录">
           <div style="width: 100%;">
             <div>
               <el-switch v-model="props.ani.customUploadEnable"/>
@@ -247,92 +283,17 @@
             </div>
           </div>
         </el-form-item>
-        <el-form-item label="优先保留">
-          <div style="width: 100%">
-            <el-switch v-model="props.ani['customPriorityKeywordsEnable']"/>
-            <br>
-            <div
-                :style="{ opacity: props.ani['customPriorityKeywordsEnable'] ? 1 : 0.4, 'pointer-events': props.ani['customPriorityKeywordsEnable'] ? 'auto' : 'none' }">
-              <PrioKeys
-                  v-model:keywords="props.ani['customPriorityKeywords']"
-                  :import-global="true"
-                  :show-text="true"
-              />
-            </div>
-          </div>
-        </el-form-item>
-        <el-form-item label="其它">
-          <el-checkbox v-model="props.ani.omit" label="遗漏检测"/>
-          <el-checkbox v-model="props.ani.upload" label="自动上传"/>
-          <el-checkbox v-model="props.ani.downloadNew" label="只下载最新集"/>
-          <el-checkbox v-model="props.ani['procrastinating']" label="摸鱼检测"/>
-          <el-checkbox v-model="props.ani['message']" label="通知"/>
-        </el-form-item>
-        <el-form-item label="文件删除">
-          <div style="width: 100%;">
-            <div>
-              <el-switch v-model="props.ani.autoDeleteLocalFilesEnable"/>
-            </div>
-            <div style="display: flex; width: 100%;">
-              <el-input-number
-                  v-model="props.ani.autoDeleteLocalFilesHours"
-                  :disabled="!props.ani.autoDeleteLocalFilesEnable"
-                  :min="2"/>
-              <div style="width: 8px;"/>
-              <el-text class="mx-1" size="small">
-                本集全部文件确认上传后保留的小时数，至少 2 小时。只清理已登记且无占用的视频和字幕。
-              </el-text>
-            </div>
-          </div>
-        </el-form-item>
-        <el-form-item label="启用">
-          <el-switch v-model:model-value="props.ani.enable"/>
-        </el-form-item>
+        </details>
       </el-form>
     </el-scrollbar>
   </div>
   <div style="display: flex;justify-content: space-between;width: 100%;margin-top: 10px;">
     <div>
-      <el-dropdown trigger="click">
-        <el-button bg text icon="MoreFilled">
-          其他
-        </el-button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item @click="refreshAni">
-              <el-text>
-                <el-icon>
-                  <RefreshRight/>
-                </el-icon>
-                刷新
-              </el-text>
-            </el-dropdown-item>
-            <el-dropdown-item @click="scrape(false)">
-              <el-text>
-                <el-icon>
-                  <RefreshRight/>
-                </el-icon>
-                刮削
-              </el-text>
-            </el-dropdown-item>
-            <el-dropdown-item @click="scrape(true)">
-              <el-text type="warning">
-                <el-icon>
-                  <Refresh/>
-                </el-icon>
-                强制刮削
-              </el-text>
-            </el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
+      <el-button v-if="ani.formBatch" :disabled="okLoading" :loading="refreshing" bg text icon="Refresh" @click="refreshAni">刷新</el-button>
     </div>
     <div>
-      <el-button @click="preview.show()" bg text icon="Grid">预览</el-button>
-      <el-button icon="Check" type="primary" :loading="okLoading" @click="async ()=>{
-        okLoading = true
-        emit('callback',()=>okLoading = false)
-      }" text bg>确定
+      <el-button :disabled="okLoading" @click="preview.show()" bg text icon="Grid">预览</el-button>
+      <el-button icon="Check" type="primary" :loading="okLoading" @click="save" text bg>确定
       </el-button>
     </div>
   </div>
@@ -341,7 +302,6 @@
 <script setup>
 
 import Exclude from "@/config/Exclude.vue";
-import PrioKeys from "@/config/PrioKeys.vue";
 import Preview from "./Preview.vue";
 import {onMounted, ref} from "vue";
 import {ElMessage, ElText} from "element-plus";
@@ -349,9 +309,23 @@ import StandbyRss from "./StandbyRss.vue";
 import Mikan from "./Mikan.vue";
 import TmdbGroup from "./TmdbGroup.vue";
 import CustomTags from "@/config/CustomTags.vue";
-import {Refresh, RefreshRight} from "@element-plus/icons-vue";
 import * as http from "@/js/http.js";
 import {getBgmTitle} from "@/js/http.js";
+
+import {overrides, validSchedule} from '@/js/ani.js'
+import {channelHint} from '@/js/config.js'
+
+const settings = ref()
+const refreshing = ref(false)
+
+function save() {
+  if (okLoading.value) return
+  if (props.ani.customRssScheduleEnable && !validSchedule(props.ani)) {
+    return ElMessage.warning('请填写有效星期和时间，或关闭 RSS 计划')
+  }
+  okLoading.value = true
+  emit('callback', () => { okLoading.value = false })
+}
 
 const mikanRef = ref()
 const tmdbGroupRef = ref()
@@ -398,16 +372,24 @@ let init = () => {
 let loadRuleTemplates = () => {
   http.config()
       .then(res => {
+        settings.value = res.data
         downloadRuleTemplates.value = (res.data.rssDownloadRuleTemplates || [])
             .filter(it => it?.name)
       })
 }
 
-let refreshAni = () => {
-  http.refreshAni(props.ani)
-      .then(res => {
-        ElMessage.success(res.message)
-      })
+async function refreshAni() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    const result = await http.refreshAni(props.ani)
+    ElMessage.success(result.message)
+    window.$reLoadList()
+  } catch {
+    ElMessage.warning('刷新失败，编辑内容已保留')
+  } finally {
+    refreshing.value = false
+  }
 }
 
 let downloadPathLoading = ref(false)
@@ -450,13 +432,6 @@ let mikanCallback = v => {
   props.ani.match.push(...newMatch)
 }
 
-let scrape = (force) => {
-  http.scrape(force, props.ani)
-      .then(res => {
-        ElMessage.success(res.message)
-      })
-}
-
 let mikanShow = () => {
   let query = props.ani.mikanTitle ? props.ani.mikanTitle : props.ani.title;
 
@@ -490,7 +465,10 @@ const emit = defineEmits(['callback'])
   justify-content: space-between;
 }
 
+.hint { margin-left: 10px; }
 .form-item-flex {
+  flex-wrap: wrap;
+  gap: 8px;
   width: 100%;
   display: flex;
   justify-content: end;

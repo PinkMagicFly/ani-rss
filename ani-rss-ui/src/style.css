@@ -178,21 +178,6 @@ html, body, #app {
     align-items: center;
 }
 
-.markdown-body code, .markdown-body tt {
-    padding: .2em .4em;
-    margin: 0;
-    font-size: 85%;
-    white-space: break-spaces;
-    background-color: #656c7633;
-    border-radius: 6px;
-}
-
-.markdown-body blockquote {
-    padding: 0 1em;
-    color: #59636e;
-    border-left: .25em solid #d1d9e0;
-}
-
 .el-collapse-item__header {
     width: auto;
 }
@@ -284,4 +269,31 @@ html, body, #app {
 
 .el-link {
     vertical-align: baseline;
+}
+details > summary {
+    cursor: pointer;
+    font-weight: 600;
+    padding: 14px 0;
+    color: var(--el-text-color-primary);
+    overflow-wrap: anywhere;
+}
+
+.el-dialog__title { overflow-wrap: anywhere; }
+.el-dialog { max-width: 100%; }
+
+@media (max-width: 600px) {
+    .el-dialog { --el-dialog-width: 100%; padding: 12px; }
+    .settings .el-form-item, .subscription-form .el-form-item { display: block; }
+    .settings .el-form-item__label, .subscription-form .el-form-item__label {
+        justify-content: flex-start; width: auto !important; height: auto;
+    }
+    .el-form-item__content { min-width: 0; margin-left: 0 !important; }
+    .el-input-number { max-width: 100%; }
+}
+
+.recovery .el-overlay-dialog, .el-overlay-dialog:has(.recovering) {
+    padding-top: 68px;
+}
+@media (max-width: 600px) {
+    .el-dialog.recovering { margin-top: 0 !important; }
 }

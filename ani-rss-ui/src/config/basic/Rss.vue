@@ -22,23 +22,6 @@
         </template>
       </el-input-number>
     </el-form-item>
-    <el-form-item label="自动跳过">
-      <div class="full-width">
-        <el-switch v-model:model-value="props.config.fileExist" :disabled="!config.rename"/>
-        <br>
-        <el-text class="mx-1" size="small">
-          文件已下载自动跳过 此选项必须启用 自动重命名。确保 下载工具 与本程序 docker 映射挂载路径一致
-          &nbsp;
-          <el-link
-              class="text-extra-small"
-              type="primary"
-              href="https://docs.wushuo.top/config/basic/rss#auto-skip"
-              target="_blank">
-            详细说明
-          </el-link>
-        </el-text>
-      </div>
-    </el-form-item>
     <el-form-item label="自动禁用订阅">
       <div class="full-width">
         <el-switch v-model:model-value="props.config.autoDisabled"/>
@@ -103,8 +86,6 @@
           <el-switch v-model:model-value="props.config.standbyRss"/>
         </div>
         <div>
-          <el-checkbox v-model="props.config['coexist']" :disabled="!props.config.standbyRss"
-                       label="多字幕组共存模式"/>
           <el-checkbox v-model="props.config['copyMasterToStandby']" :disabled="!props.config.standbyRss"
                        label="添加订阅时自动复制主rss至备用rss"/>
         </div>

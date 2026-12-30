@@ -22,7 +22,7 @@
       </el-input>
     </el-form-item>
     <el-form-item label="密码">
-      <el-input v-model:model-value="props.config.proxyPassword" :disabled="!props.config.proxy"
+      <el-input v-model:model-value="props.config.proxyPassword" show-password :disabled="!props.config.proxy"
                 placeholder="可以为空">
         <template #prefix>
           <el-icon class="el-input__icon">
@@ -42,7 +42,7 @@
     <el-form-item label="启用">
       <el-switch v-model:model-value="props.config.proxy"/>
     </el-form-item>
-    <el-form-item label="ScrapeTest">
+    <el-form-item label="连接测试">
       <div class="auto-flex proxy-test-container">
         <div class="proxy-test-controls">
           <el-select v-model:model-value="url" class="proxy-test-select">
@@ -72,7 +72,6 @@ let urls = ref([
   'https://mikanime.tv',
   'https://nyaa.si',
   'https://acg.rip',
-  'https://github.com',
   'https://www.google.com',
   'https://bgm.tv',
   'https://www.tmdb.org',
@@ -123,7 +122,7 @@ let props = defineProps(['config'])
 }
 
 .proxy-test-select {
-  width: 240px;
+  width: min(200px, 38vw);
 }
 
 .proxy-test-spacer {

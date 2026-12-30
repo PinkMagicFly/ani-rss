@@ -1,6 +1,7 @@
 <template>
   <el-dialog v-model="open" append-to-body :title="ani?.title + ' · 逐集进度'" width="min(960px, 96vw)">
     <div v-loading="busy" class="progress">
+      <el-alert v-if="readonly" title="恢复模式只读 · 暂停补集、补传和历史确认" :closable="false"/>
       <template v-if="view">
         <div class="line">
           <strong>{{ outcome }}</strong>
@@ -23,7 +24,7 @@
         <el-table :data="view.rows" max-height="42vh" empty-text="暂无已播记录，可先刷新订阅">
           <el-table-column label="历史" width="56">
             <template #default="{row}">
-              <el-checkbox v-if="row.confirmable" :model-value="history.includes(row.number)"
+              <el-checkbox v-if="row.confirmable" :disabled="readonly" :model-value="history.includes(row.number)"
                            :aria-label="'确认第 ' + row.number + ' 集'" @change="check(row.number, $event)"/>
             </template>
           </el-table-column>
@@ -52,8 +53,8 @@
         </el-table>
         <div class="line actions">
           <el-button @click="load()" :disabled="busy">刷新记录</el-button>
-          <el-button type="primary" plain :disabled="busy || dirty" @click="act('CONFIRM')">
-            确认范围及历史 ({{ history.length }})
+          <el-button type="primary" plain :disabled="readonly || busy || dirty" @click="act('CONFIRM')">
+            {{ history.length ? '确认历史已处理 (' + history.length + ')' : '确认范围' }}
           </el-button>
           <el-button type="primary" :disabled="blocked || view.ended" @click="act('RUN')">执行一轮</el-button>
         </div>
@@ -67,6 +68,8 @@ import {ref, computed} from 'vue'
 import {episodeProgress} from '@/js/http.js'
 import {ElMessage} from 'element-plus'
 
+const props = defineProps(['mode'])
+const readonly = computed(() => ['LOCAL', 'DELIVERY'].includes(props.mode))
 const open = ref(false), busy = ref(false), view = ref(), ani = ref()
 const start = ref(1), aired = ref(0), delayed = ref(''), history = ref([])
 const pending = ref(false)
@@ -75,7 +78,7 @@ const range = computed(() => ({
   deferred: delayed.value.trim() ? [...new Set(delayed.value.trim().split(/[,，、\s]+/).map(Number))] : []
 }))
 const dirty = computed(() => JSON.stringify(range.value) !== JSON.stringify(view.value?.range))
-const blocked = computed(() => busy.value || dirty.value || pending.value || view.value?.review ||
+const blocked = computed(() => readonly.value || busy.value || dirty.value || pending.value || view.value?.review ||
     view.value?.paused || history.value.length > 0)
 const outcome = computed(() => !view.value.ended
     ? (view.value.review ? '待确认范围' : view.value.paused ? '已暂停' : '追更中') : view.value.excluded
@@ -108,6 +111,8 @@ async function load(action = 'PREVIEW', number, proposed) {
       ElMessage.success(action === 'CONFIRM' ? '已保存范围与历史' : '已处理，请查看逐集结果')
       window.$reLoadList?.()
     }
+  } catch {
+    ElMessage.error('读取或提交失败，请刷新核对')
   } finally {
     busy.value = false
   }
@@ -118,7 +123,7 @@ function preview() {
   return load('PREVIEW', undefined, range.value)
 }
 function act(action, number) {
-  if (dirty.value || (action !== 'CONFIRM' && blocked.value)) return
+  if (readonly.value || dirty.value || (action !== 'CONFIRM' && blocked.value)) return
   return load(action, number, action === 'CONFIRM' ? view.value.range : undefined)
 }
 function show(item) {

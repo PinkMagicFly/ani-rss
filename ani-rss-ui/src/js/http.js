@@ -7,6 +7,7 @@ import {authorization} from "./global.js";
  * @returns {Promise<unknown>}
  */
 export let config = () => api.post('api/config')
+export const displayConfig = () => api.post('api/config?display=true')
 
 /**
  * 修改设置
@@ -53,25 +54,19 @@ export let deleteAni = (deleteFiles, ids) => api.post(`api/deleteAni?deleteFiles
 export let about = () => api.post('api/about')
 
 /**
- * 更新
- * @returns {Promise<unknown>}
- */
-export let update = () => api.post('api/update')
-
-/**
  * 获取Mikan番剧列表
  * @param text 关键词
  * @param season 季度
  * @returns {Promise<unknown>}
  */
-export let mikan = (text, season) => api.post(`api/mikan?text=${text}`, season)
+export let mikan = (text, season) => api.post(`api/mikan?text=${encodeURIComponent(text)}`, season)
 
 /**
  * 获取Mikan番剧的字幕组列表
  * @param url 番剧url
  * @returns {Promise<unknown>}
  */
-export let mikanGroup = (url) => api.post(`api/mikanGroup?url=${url}`)
+export let mikanGroup = (url) => api.post(`api/mikanGroup?url=${encodeURIComponent(url)}`)
 
 /**
  * 刷新全部订阅
@@ -107,7 +102,7 @@ export let previewAni = (ani, sourceId) => {
  * 日志
  * @returns {Promise<unknown>}
  */
-export let logs = () => api.post('api/logs')
+export let logs = task => api.post('api/logs' + (task ? '?taskId=' + encodeURIComponent(task) : ''))
 
 /**
  * 清理日志
@@ -155,7 +150,7 @@ export let getBgmTitle = (ani) => api.post('api/getBgmTitle', ani)
  * @param name 关键词
  * @returns {Promise<unknown>}
  */
-export let searchBgm = (name) => api.post(`api/searchBgm?name=${name}`)
+export let searchBgm = (name) => api.post(`api/searchBgm?name=${encodeURIComponent(name)}`)
 
 /**
  * 代理测试
@@ -163,27 +158,13 @@ export let searchBgm = (name) => api.post(`api/searchBgm?name=${name}`)
  * @param config 设置
  * @returns {Promise<unknown>}
  */
-export let testProxy = (url, config) => api.post(`api/testProxy?url=${url}`, config)
+export let testProxy = (url, config) => api.post(`api/testProxy?url=${encodeURIComponent(url)}`, config)
 
 /**
  * 下载列表
  * @returns {Promise<unknown>}
  */
 export let torrentsInfos = () => api.post('api/torrentsInfos')
-
-/**
- * 订单号校验
- * @param config 设置
- * @returns {Promise<unknown>}
- */
-export let verifyNo = (config) => api.post('api/verifyNo', config)
-
-/**
- * 试用
- * @param config 设置
- * @returns {Promise<unknown>}
- */
-export let tryOut = (config) => api.post('api/tryOut', config)
 
 /**
  * 更新总集数
@@ -223,20 +204,6 @@ export let stop = (status) => api.post(`api/stop?status=${status}`)
 export let refreshCover = (ani) => api.post('api/refreshCover', ani)
 
 /**
- * 获取评分
- * @param ani 订阅
- * @returns {Promise<unknown>}
- */
-export let rate = (ani) => api.post('api/rate', ani)
-
-/**
- * 进行评分
- * @param ani 订阅
- * @returns {Promise<unknown>}
- */
-export let setRate = (ani) => api.post('api/setRate', ani)
-
-/**
  * 获取下载位置
  * @param ani 订阅
  * @returns {Promise<unknown>}
@@ -244,33 +211,11 @@ export let setRate = (ani) => api.post('api/setRate', ani)
 export let downloadPath = (ani) => api.post('api/downloadPath', ani)
 
 /**
- * 刮削
- * @param force 强制 true/false
- * @param ani 订阅
- * @returns {Promise<unknown>}
- */
-export let scrape = (force, ani) => api.post(`api/scrape?force=${force}`, ani)
-
-/**
- * 获取当前BGM账号信息
- * @param ani 订阅
- * @returns {Promise<unknown>}
- */
-export let meBgm = (ani) => api.post('api/meBgm', ani)
-
-/**
  * 更新trackers
  * @param config 设置
  * @returns {Promise<unknown>}
  */
 export let trackersUpdate = (config) => api.post('api/trackersUpdate', config)
-
-/**
- * 获取Emby媒体库
- * @param config 设置
- * @returns {Promise<unknown>}
- */
-export let getEmbyViews = (config) => api.post('api/getEmbyViews', config)
 
 /**
  * 清理缓存
@@ -284,13 +229,6 @@ export let clearCache = () => api.post('api/clearCache')
  * @returns {Promise<unknown>}
  */
 export let downloadLoginTest = (config) => api.post('api/downloadLoginTest', config)
-
-/**
- * 获取TG最近消息
- * @param notificationConfig 通知配置
- * @returns {Promise<unknown>}
- */
-export let getTgUpdates = (notificationConfig) => api.post('api/getTgUpdates', notificationConfig)
 
 /**
  * 登录
@@ -314,7 +252,8 @@ export let testIpWhitelist = () => fetch('api/testIpWhitelist', {method: 'post'}
  * @param ani 订阅
  * @returns {Promise<unknown>}
  */
-export let playList = (ani) => api.post('api/playList', ani)
+export let playList = (ani) => api.post('api/playList', {url: ani.url})
+export const releasePlayback = () => api.post('api/playList?release=true', {})
 
 /**
  * 获取内封字幕
@@ -378,3 +317,8 @@ export const resendMessage = (hash, id) => api.post(`api/resendMessage?id=${id}$
 
 export const episodeProgress = request => api.post(
     request.action === 'PREVIEW' ? 'api/episodeProgress' : 'api/episodeAction', request)
+
+export const recoveryMode = () => api.post('api/recoveryMode')
+export const recoveryFiles = () => api.post('api/recoveryFiles')
+export const recoveryHistory = () => api.post('api/recoveryHistory')
+export const recoveryDecision = request => api.post('api/recoveryDecision', request)

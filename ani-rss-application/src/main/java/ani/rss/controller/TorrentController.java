@@ -57,7 +57,7 @@ public class TorrentController extends BaseController {
     @Auth
     @PostMapping("/deliveryTasks")
     public Result<List<DeliveryJournal.Row>> deliveryTasks() throws SQLException {
-        return Result.success(new DeliveryJournal(DownloadJournal.store()).list());
+        return Result.success(new DeliveryJournal(DownloadJournal.store()).tasks());
     }
 
     @Auth

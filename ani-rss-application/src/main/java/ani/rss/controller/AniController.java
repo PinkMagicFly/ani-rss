@@ -352,6 +352,11 @@ public class AniController extends BaseController {
                 log.warn("本地进度不可用 {}", error.getClass().getSimpleName());
             }
             JsonObject row = GsonStatic.GSON.toJsonTree(snapshot.setTracking(null)).getAsJsonObject();
+            if (plan != null) row.add("progressIssues", GsonStatic.GSON.toJsonTree(plan.view().rows().stream()
+                    .filter(r -> switch (r.status()) {
+                        case SKIP, REVIEW, OUTSIDE, WAIT, DEFERRED -> true;
+                        default -> false;
+                    }).toList()));
             row.addProperty("progressLabel", plan == null ? "待核对" : plan.label());
             row.addProperty("progressSummary", plan == null ? "本地进度不可用" : plan.summary());
             return row;

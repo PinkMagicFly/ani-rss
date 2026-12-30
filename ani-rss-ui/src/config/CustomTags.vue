@@ -1,7 +1,7 @@
 <template>
   <div style="width: 100%;">
     <el-tag
-        v-if="!props.config.customTags.length"
+        v-if="!props.config.customTags?.length"
         type="info"
         class="margin-4px">
       无

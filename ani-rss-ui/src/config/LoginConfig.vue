@@ -12,7 +12,7 @@
       </el-input>
     </el-form-item>
     <el-form-item label="密码">
-      <el-input v-model:model-value="props.config.login.password" autocomplete="new-password">
+      <el-input v-model:model-value="props.config.login.password" show-password autocomplete="new-password">
         <template #prefix>
           <el-icon class="el-input__icon">
             <Key/>
@@ -59,7 +59,7 @@
     </el-form-item>
     <el-form-item label="Api Key">
       <div class="flex login-api-key-container">
-        <el-input v-model:model-value="props.config.apiKey" readonly/>
+        <el-input v-model:model-value="props.config.apiKey" show-password readonly/>
         <div class="login-api-key-buttons flex">
           <el-button bg text @click="createApiKey">生成</el-button>
           <el-button bg text @click="copy(props.config.apiKey)">复制</el-button>

@@ -1,121 +1,128 @@
 <template>
-  <el-dialog v-model="dialogVisible" center title="设置">
-    <div v-loading="loading" class="loading">
-      <el-tabs v-model:model-value="activeName" style="margin: 0 15px;">
-        <el-tab-pane label="下载设置" name="download" :lazy="true">
-          <div style="height: 500px;">
-            <el-scrollbar style="padding: 0 12px">
-              <Download v-model:config="config"/>
-            </el-scrollbar>
-          </div>
-        </el-tab-pane>
-        <el-tab-pane :lazy="true" label="基本设置" name="basic">
-          <div style="height: 500px;">
-            <el-scrollbar style="padding: 0 12px;">
-              <Basic v-model:config="config"/>
-            </el-scrollbar>
-          </div>
-        </el-tab-pane>
-        <el-tab-pane label="全局排除" :lazy="true">
-          <Exclude v-model:exclude="config.exclude" :show-text="true"/>
-        </el-tab-pane>
-        <el-tab-pane label="代理设置" :lazy="true">
-          <Proxy v-model:config="config"/>
-        </el-tab-pane>
-        <el-tab-pane label="登录设置" :lazy="true">
-          <LoginConfig :config="config"/>
-        </el-tab-pane>
-        <el-tab-pane label="通知" :lazy="true">
-          <div style="height: 500px;">
-            <el-scrollbar style="padding: 0 12px;">
-              <Notification v-model:config="config"/>
-            </el-scrollbar>
-          </div>
-        </el-tab-pane>
-        <el-tab-pane :lazy="true" label="捐赠" name="afdian">
-          <Afdian :config="config"/>
-        </el-tab-pane>
-        <el-tab-pane label="关于" name="about" :lazy="true">
-          <About :config="config"/>
-        </el-tab-pane>
+  <el-dialog v-model="open" title="设置" destroy-on-close :close-on-click-modal="false"
+             :close-on-press-escape="!saving" :show-close="!saving">
+    <div v-loading="loading" class="settings">
+      <el-tabs v-if="config" v-model="tab" @tab-change="scroll?.setScrollTop(0)">
+        <el-tab-pane v-for="label in tabs" :key="label" :name="label" :label="label"/>
       </el-tabs>
+      <el-scrollbar ref="scroll" height="min(58vh, 560px)">
+        <div v-if="config" class="pane" :inert="saving">
+          <template v-if="tab === 'qBittorrent'">
+            <Download :config="config"/>
+            <details><summary>Trackers</summary><Trackers :config="config"/></details>
+          </template>
+          <Rss v-else-if="tab === 'RSS 模板'" :config="config"/>
+          <Outputs v-else-if="tab === '上传'" :rows="config.uploadSettings" upload/>
+          <template v-else-if="tab === '消息'">
+            <Outputs :rows="config.messageSettings"/>
+            <details>
+              <summary>默认消息模板</summary>
+              <el-input type="textarea" v-model="config.notificationTemplate" :rows="6"/>
+            </details>
+          </template>
+          <Basic v-else-if="tab === '常规'" :config="config"/>
+          <template v-else-if="tab === '登录'">
+            <LoginConfig :config="config"/>
+            <el-popconfirm title="退出登录并放弃未保存的修改？" @confirm="logout">
+              <template #reference><el-button type="danger" plain>退出登录</el-button></template>
+            </el-popconfirm>
+          </template>
+          <Backup v-else-if="tab === '备份'" v-model:busy="importing"/>
+          <div v-else>
+            <h3>ANI-RSS {{ config.version }}</h3>
+            <p>{{ config.buildInfo }}</p>
+          </div>
+        </div>
+        <el-empty v-else-if="!loading" description="设置读取失败"><el-button @click="show">重试</el-button></el-empty>
+      </el-scrollbar>
       <div class="action">
-        <el-button :loading="configButtonLoading" bg icon="Check" text type="primary" @click="saveConfig">确定
-        </el-button>
-        <el-button icon="Close" bg text @click="dialogVisible = false">取消</el-button>
+        <el-button :disabled="saving" @click="open = false">取消</el-button>
+        <el-button :loading="saving" :disabled="!config" type="primary" @click="saveConfig">保存设置</el-button>
       </div>
     </div>
   </el-dialog>
 </template>
 
 <script setup>
-import {ref} from "vue";
-import {ElMessage} from "element-plus";
-import CryptoJS from "crypto-js";
-import Exclude from "@/config/Exclude.vue";
-import Notification from "@/config/Notification.vue";
-import Proxy from "@/config/Proxy.vue";
-import Download from "@/config/Download.vue";
-import Basic from "@/config/Basic.vue";
-import About from "@/config/About.vue";
-import LoginConfig from "@/config/LoginConfig.vue";
-import Afdian from "@/config/Afdian.vue";
-import {configData} from "@/js/config.js";
-import * as http from "@/js/http.js";
+import {computed, ref} from 'vue'
+import {ElMessage} from 'element-plus'
+import CryptoJS from 'crypto-js'
+import Download from '@/config/Download.vue'
+import Basic from '@/config/Basic.vue'
+import LoginConfig from '@/config/LoginConfig.vue'
+import Outputs from '@/config/Outputs.vue'
+import Trackers from '@/config/basic/Trackers.vue'
+import Rss from '@/config/basic/Rss.vue'
+import Backup from '@/config/basic/Backup.vue'
+import {missingFields} from '@/js/config.js'
+import {authorization} from '@/js/global.js'
+import * as http from '@/js/http.js'
 
-const dialogVisible = ref(false)
-const configButtonLoading = ref(false)
-const loading = ref(true)
+const tabs = ['qBittorrent', 'RSS 模板', '上传', '消息', '常规', '登录', '备份', '版本']
+const config = ref(), scroll = ref(), tab = ref(tabs[0])
+const open = ref(false), loading = ref(false), submitting = ref(false), importing = ref(false)
+const saving = computed(() => submitting.value || importing.value)
 
-const config = ref(configData)
-
-const activeName = ref('download')
-
-const show = (update) => {
-  activeName.value = update ? 'about' : 'download'
-  dialogVisible.value = true
-  loading.value = true
-  http.config()
-      .then(res => {
-        config.value = res.data
-      })
-      .finally(() => {
-        loading.value = false
-      })
-}
-
-const saveConfig = () => {
-  configButtonLoading.value = true
-  let my_config = JSON.parse(JSON.stringify(config.value))
-
-  let username = my_config.login.username.trim()
-  let password = my_config.login.password.trim()
-
-  my_config.login.username = username
-  if (password) {
-    my_config.login.password = CryptoJS['MD5'](password).toString();
+async function show() {
+  if (loading.value || saving.value) return
+  tab.value = tabs[0]
+  open.value = loading.value = true
+  config.value = undefined
+  try {
+    const {data} = await http.config()
+    data.uploadSettings ??= []
+    data.messageSettings ??= []
+    config.value = data
+  } catch {
+    config.value = undefined
+  } finally {
+    loading.value = false
   }
-
-  http.setConfig(my_config)
-      .then(res => {
-        ElMessage.success(res.message)
-        window.$reLoadList()
-        dialogVisible.value = false
-      })
-      .finally(() => {
-        configButtonLoading.value = false
-      })
 }
 
-defineExpose({
-  show
-})
+async function saveConfig() {
+  if (saving.value || !config.value) return
+  const data = JSON.parse(JSON.stringify(config.value))
+  for (const [key, name] of [['uploadSettings', '上传'], ['messageSettings', '消息']]) {
+    const enabled = data[key].filter(row => row.enable)
+    const issue = enabled.length > 1 ? '只能启用一条配置' : enabled.length && missingFields(enabled[0], name === '上传')
+    if (issue) {
+      tab.value = name
+      return ElMessage.warning(name + ' · ' + issue)
+    }
+  }
+  data.login.username = data.login.username.trim()
+  const password = data.login.password.trim()
+  data.login.password = password ? CryptoJS.MD5(password).toString() : ''
+  submitting.value = true
+  try {
+    const result = await http.setConfig(data)
+    ElMessage.success(result.message)
+    open.value = false
+    window.$reLoadList()
+  } catch {
+    ElMessage.warning('保存失败，编辑内容已保留')
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function logout() {
+  if (saving.value) return
+  submitting.value = true
+  try {
+    await http.releasePlayback()
+  } catch {
+    ElMessage.warning('未能清除播放权限，请关闭浏览器会话')
+  } finally {
+    authorization.value = ''
+    location.reload()
+  }
+}
+defineExpose({show})
 </script>
+
 <style scoped>
-.action {
-  display: flex;
-  justify-content: end;
-  width: 100%;
-  margin-top: 8px;
-}
+.pane { padding: 6px 10px; overflow-wrap: anywhere; }
+.action { display: flex; justify-content: end; margin-top: 16px; }
 </style>

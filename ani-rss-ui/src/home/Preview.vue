@@ -1,6 +1,7 @@
 <template>
   <el-dialog v-model="dialogVisible" append-to-body width="min(96vw, 1440px)" top="5vh" title="主备源预览">
     <div class="preview" v-loading="loading">
+      <el-alert v-if="readonly" title="手动恢复期间仅供预览，暂停修改禁令和缓存" :closable="false"/>
       <div class="sources">
         <div class="source" v-for="s in data.sources" :key="s.sourceId">
           <el-tag size="small" :type="s.master ? 'primary' : 'info'">{{ s.master ? '主源' : '备源' }}</el-tag>
@@ -24,14 +25,14 @@
       </div>
       <div class="tools">
         <span>共 {{ showItems.length }} 行 · 已选 {{ hashes.length }} 种 / {{ episodes.size }} 集</span>
-        <el-button text bg type="warning" :disabled="!selected.length || loading" @click="changeRules('TORRENT', 'BAN')">禁止种子</el-button>
-        <el-button text bg :disabled="!selected.length || loading" @click="changeRules('TORRENT', 'ALLOW')">允许种子</el-button>
-        <el-button text bg type="warning" :disabled="!selected.length || loading" @click="changeRules('EPISODE', 'BAN')">禁止整集</el-button>
-        <el-button text bg :disabled="!selected.length || loading" @click="changeRules('EPISODE', 'ALLOW')">允许整集</el-button>
+        <el-button text bg type="warning" :disabled="readonly || !selected.length || loading" @click="changeRules('TORRENT', 'BAN')">禁止种子</el-button>
+        <el-button text bg :disabled="readonly || !selected.length || loading" @click="changeRules('TORRENT', 'ALLOW')">允许种子</el-button>
+        <el-button text bg type="warning" :disabled="readonly || !selected.length || loading" @click="changeRules('EPISODE', 'BAN')">禁止整集</el-button>
+        <el-button text bg :disabled="readonly || !selected.length || loading" @click="changeRules('EPISODE', 'ALLOW')">允许整集</el-button>
         <popconfirm :key="cacheHashes.join(',')" @confirm="delTorrent"
                     :title="`删除 ${cacheHashes.length} 个种子缓存？保留禁令和处理标记。`">
           <template #reference>
-            <el-button text bg type="danger" :disabled="!cacheHashes.length">删除缓存</el-button>
+            <el-button text bg type="danger" :disabled="readonly || loading || !cacheHashes.length">删除缓存</el-button>
           </template>
         </popconfirm>
       </div>
@@ -114,7 +115,7 @@ import {ElMessage} from 'element-plus'
 import Popconfirm from '@/other/Popconfirm.vue'
 import * as http from '@/js/http.js'
 
-const props = defineProps(['ani'])
+const props = defineProps(['ani', 'readonly'])
 const empty = () => ({downloadPath: '', sources: [], items: [], omitList: []})
 const data = ref(empty())
 const dialogVisible = ref(false)
@@ -236,6 +237,7 @@ function normalize(response, sourceId) {
 }
 
 async function load(sourceId) {
+  if (loading.value) return
   const request = ++sequence
   loading.value = true
   error.value = ''
@@ -258,13 +260,14 @@ async function load(sourceId) {
 }
 
 async function delTorrent() {
-  if (!cacheHashes.value.length || !props.ani.id) return
+  if (props.readonly || loading.value || !cacheHashes.value.length || !props.ani.id) return
   const request = ++sequence
   loading.value = true
   try {
     const res = await http.deleteTorrent(props.ani.id, cacheHashes.value.join(','))
     if (request !== sequence) return
     ElMessage.success(res.message)
+    loading.value = false
     await load()
   } catch {
     if (request === sequence) error.value = '缓存删除失败，请重试'
@@ -324,7 +327,7 @@ function draftRules(ani, changes) {
 }
 
 async function changeRules(scope, action) {
-  if (loading.value || !selected.value.length) return
+  if (props.readonly || loading.value || !selected.value.length) return
   const ani = props.ani
   if (scope === 'EPISODE' && selected.value.some(row => row.episodeType)) {
     error.value = '特殊集或合集请按种子操作，以免修改同号正片'
@@ -355,6 +358,7 @@ async function changeRules(scope, action) {
       }
     }
     Object.assign(ani, rules)
+    window.$reLoadList?.()
     reflectRules(ani, submitted)
     if (conflict) {
       selection.value.clear()
@@ -401,6 +405,7 @@ defineExpose({show})
 .preview :deep(.cell) { overflow-wrap: anywhere; word-break: break-all; }
 @media (max-width: 600px) {
   .filter { width: calc(50% - 4px); }
+  .preview :deep(.el-table__cell .cell) { padding: 0 8px; }
   .tools { font-size: 12px; }
   .tools :deep(.el-button) { padding: 6px 8px; }
   .footer .muted { flex: 1; }

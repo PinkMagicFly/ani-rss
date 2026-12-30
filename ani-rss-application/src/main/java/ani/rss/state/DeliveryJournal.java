@@ -192,7 +192,8 @@ public final class DeliveryJournal {
     }
 
     public record Row(long id, String subscription, String hash, String kind, String target, String status, String error,
-                      String external, int attempts, long next, Long succeeded, Long retainUntil, String action) {}
+                      String external, int attempts, long next, Long succeeded, Long retainUntil, String action,
+                      int season, String type, String episode, String sourceId, String sourceEpisode) {}
 
     private static String action(String kind, String status, String error, String external) {
         if (!"UNKNOWN".equals(status)) return null;
@@ -204,15 +205,16 @@ public final class DeliveryJournal {
         return null;
     }
 
-    private static List<Row> rows(Connection db, String hash, Long job) throws SQLException {
+    private static List<Row> rows(Connection db, String hash, Long job, boolean allDownloads) throws SQLException {
         List<Row> result = new ArrayList<>();
         try (var stmt = prepare(db, """
                 SELECT w.id,c.info_hash,w.kind,w.target,w.status,w.error_kind,w.external_id,w.attempts,
-                       w.next_run,w.succeeded_at,w.retain_until,e.subscription_id
+                       w.next_run,w.succeeded_at,w.retain_until,e.subscription_id,
+                       e.season,e.kind,e.logical_no,c.source_id,c.source_no
                 FROM work w JOIN episode e ON w.episode_id=e.id LEFT JOIN candidate c ON w.candidate_id=c.id
-                WHERE (w.kind IN ('COPY','MESSAGE') OR (w.kind='DOWNLOAD' AND w.status='SUCCEEDED' AND w.error_kind IS NOT NULL))
+                WHERE (w.kind IN ('COPY','MESSAGE') OR (w.kind='DOWNLOAD' AND (? OR (w.status='SUCCEEDED' AND w.error_kind IS NOT NULL))))
                 AND (? IS NULL OR c.info_hash=?) AND (? IS NULL OR w.id=?) ORDER BY w.id DESC
-                """, hash, hash, job, job); var rs = stmt.executeQuery()) {
+                """, allDownloads, hash, hash, job, job); var rs = stmt.executeQuery()) {
             while (rs.next()) {
                 String kind = rs.getString(3), status = rs.getString(5), error = rs.getString(6), external = rs.getString(7);
                 if (Issue.COPY_FAILED.name().equals(error)) status = "FAILED";
@@ -221,7 +223,8 @@ public final class DeliveryJournal {
                     if (issue.name().equals(error)) error = issue.text;
                 }
                 result.add(new Row(rs.getLong(1), rs.getString(12), rs.getString(2), kind, rs.getString(4), status,
-                        error, external, rs.getInt(8), rs.getLong(9), timestamp(rs, 10), timestamp(rs, 11), action));
+                        error, external, rs.getInt(8), rs.getLong(9), timestamp(rs, 10), timestamp(rs, 11), action,
+                        rs.getInt(13), rs.getString(14), rs.getString(15), rs.getString(16), rs.getString(17)));
             }
         }
         return result;
@@ -232,7 +235,24 @@ public final class DeliveryJournal {
         return rs.wasNull() ? null : value;
     }
 
-    public List<Row> list() throws SQLException { return store.transaction(db -> rows(db, null, null)); }
+    public List<Row> list() throws SQLException { return store.transaction(db -> rows(db, null, null, false)); }
+
+    public List<Row> tasks() throws SQLException { return store.transaction(db -> rows(db, null, null, true)); }
+
+    // Evidence can contain file identities or notification content. Only expose transitions.
+    public record Transition(String kind, String status, long at) {}
+    public List<Transition> transitions(long task) throws SQLException {
+        return store.transaction(db -> {
+            List<Transition> result = new ArrayList<>();
+            try (var stmt = prepare(db, """
+                    SELECT w.kind,a.status,a.at FROM audit a JOIN work w ON a.work_id=w.id
+                    WHERE w.id=? ORDER BY a.id DESC LIMIT 200
+                    """, task); var rs = stmt.executeQuery()) {
+                while (rs.next()) result.add(new Transition(rs.getString(1), rs.getString(2), rs.getLong(3)));
+            }
+            return result;
+        });
+    }
 
     /** Only explicit user verification may retry a terminal failure. Keep its old ID in the audit trail. */
     public int retryFailed(long copy, String external) throws SQLException {
@@ -277,7 +297,7 @@ public final class DeliveryJournal {
         if ((hash == null || hash.isBlank()) && !"resendMessage".equals(action)) return 0;
         return store.transaction(db -> {
             int count = 0;
-            for (Row row : rows(db, hash, job)) {
+            for (Row row : rows(db, hash, job, false)) {
                 if (!action.equals(row.action)) continue;
                 boolean query = "continueUpload".equals(action);
                 if (query) {

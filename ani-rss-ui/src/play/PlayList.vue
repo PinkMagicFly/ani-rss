@@ -18,7 +18,7 @@
                     {{ it.size }}&nbsp;|&nbsp;{{ it.lastModifyFormat }}
                   </el-text>
                 </div>
-                <el-button circle
+                <el-button circle aria-label="在线播放"
                            icon="VideoPlay"
                            size="large"
                            text
@@ -100,7 +100,7 @@ defineExpose({
   display: grid;
   grid-gap: 5px;
   width: 100%;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   padding: 0 5px;
 }
 

@@ -2,6 +2,7 @@ package ani.rss.auth.enums;
 
 import ani.rss.auth.fun.ApiKey;
 import ani.rss.auth.fun.Form;
+import ani.rss.auth.fun.Playback;
 import ani.rss.auth.fun.Header;
 import ani.rss.auth.fun.IpWhitelist;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,6 +18,7 @@ import java.util.function.Function;
 public enum AuthType {
     HEADER(Header.class),
     FORM(Form.class),
+    PLAYBACK(Playback.class),
     API_KEY(ApiKey.class),
     IP_WHITE_LIST(IpWhitelist.class);
 

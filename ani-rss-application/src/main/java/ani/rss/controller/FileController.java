@@ -1,6 +1,7 @@
 package ani.rss.controller;
 
 import ani.rss.annotation.Auth;
+import ani.rss.auth.enums.AuthType;
 import ani.rss.commons.ExceptionUtils;
 import ani.rss.entity.Global;
 import ani.rss.entity.web.Header;
@@ -31,7 +32,7 @@ import java.nio.channels.FileChannel;
 @RestController
 public class FileController extends BaseController {
 
-    @Auth
+    @Auth(type = {AuthType.IP_WHITE_LIST, AuthType.HEADER, AuthType.FORM, AuthType.API_KEY, AuthType.PLAYBACK})
     @Operation(summary = "获取文件")
     @GetMapping("/file")
     public void file(@RequestParam("filename") String filename) {

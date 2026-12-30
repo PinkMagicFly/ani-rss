@@ -1,6 +1,7 @@
 package ani.rss.baseline;
 
 import ani.rss.entity.*;
+import ani.rss.controller.LogsController;
 import ani.rss.config.RecoveryMode;
 import ani.rss.download.qBittorrent;
 import ani.rss.task.FileCleanupTask;
@@ -82,6 +83,24 @@ class DeliveryTests {
         assertTrue(store.accepted(claim, HASH, System.currentTimeMillis()));
         journal = new DeliveryJournal(store);
         completion = new DownloadCompletion(new DownloadService(), journal);
+    }
+
+    @Test void taskViewIncludesActiveDownloadsAndLocalTransitions() throws Exception {
+        var task = journal.tasks().get(0);
+        assertEquals("DOWNLOAD", task.kind());
+        assertEquals("ACCEPTED", task.status());
+        assertEquals("1", task.episode());
+        assertEquals("feed", task.sourceId());
+        assertEquals("ACCEPTED", journal.transitions(task.id()).get(0).status());
+        assertTrue(local.calls().isEmpty());
+    }
+
+    @Test void webLogsHideCredentialsAndResponsesBeforeSerialization() {
+        for (String value : List.of("https://example.invalid/?sign=sample", "Authorization: sample",
+                "response=sample", "{\"key\":\"sample\"}", "apiKey=sample", "password sample")) {
+            assertFalse(LogsController.displayMessage("INFO - " + value).contains("sample"));
+        }
+        assertEquals("RSS 结果=EMPTY", LogsController.displayMessage("RSS 结果=EMPTY"));
     }
 
     @AfterEach void restore() {

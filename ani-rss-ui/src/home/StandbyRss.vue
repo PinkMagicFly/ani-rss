@@ -5,7 +5,7 @@
               show-icon
               class="standby-alert" type="warning">
       <template #title>
-        当前备用RSS功能并未开启, 可前往 <strong>设置-基本设置-RSS设置-备用RSS</strong> 启用
+        备源仅供预览。可在 <strong>设置 → RSS 模板 → 备用 RSS</strong> 启用自动投递。
       </template>
     </el-alert>
     <div class="flex standby-toolbar">

@@ -78,9 +78,6 @@
               />
             </el-form-item>
           </el-form>
-          <el-text class="mx-1" size="small">
-            dmhy等含有磁力链接的RSS不支持Aria2
-          </el-text>
         </el-tab-pane>
       </el-tabs>
       <div class="action">
@@ -99,7 +96,7 @@ import {ElMessage} from "element-plus";
 import Mikan from "./Mikan.vue";
 import Ani from "./Ani.vue";
 import Bgm from "./Bgm.vue";
-import {aniData} from "@/js/ani.js";
+import {aniData, newSubscription} from "@/js/ani.js";
 import * as http from "@/js/http.js";
 
 const showRss = ref(true)
@@ -113,6 +110,7 @@ const ani = ref(aniData)
 const rssButtonLoading = ref(false)
 
 const getRss = () => {
+  if (rssButtonLoading.value) return
   if (activeName.value === 'other') {
     if (!ani.value.bgmUrl) {
       ElMessage.error('请选择在 Bangumi 中所对应的番剧')
@@ -124,23 +122,24 @@ const getRss = () => {
   http.rssToAni(ani.value)
       .then(res => {
         let match = ani.value['match'];
-        ani.value = res['data']
+        ani.value = newSubscription(res.data)
         ani.value['match'] = match
-        ani.value.showDownlaod = false
         showRss.value = false
       })
+      .catch(() => ElMessage.warning('请检查订阅资料后重试'))
       .finally(() => {
         rssButtonLoading.value = false
       })
 }
 
 const addAni = (fun) => {
+  rssButtonLoading.value = true
   http.addAni(ani.value)
       .then(res => {
         ElMessage.success(res.message)
         window.$reLoadList()
         dialogVisible.value = false
-      }).finally(fun)
+      }).catch(() => {}).finally(() => { rssButtonLoading.value = false; fun() })
 }
 
 const activeName = ref('mikan')

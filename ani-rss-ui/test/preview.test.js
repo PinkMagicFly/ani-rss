@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
+import * as tasks from '../src/js/tasks.js'
+import * as config from '../src/js/config.js'
+import {newSubscription, overrides, validSchedule, subscriptionData} from '../src/js/ani.js'
+import {logEntry} from '../src/js/logs.js'
 import {setImmediate} from 'node:timers/promises'
 import {createContext, SourceTextModule, SyntheticModule} from 'node:vm'
 import {ref, computed, watch, reactive} from 'vue'
@@ -15,7 +19,9 @@ async function setup(name, props, http, onMounted) {
   const component = new SourceTextModule(content, {context})
   const imports = new Map([
     ['vue', {ref, computed, watch, onMounted}],
-    ['element-plus', {ElMessage: {success() {}}}],
+    ['element-plus', {ElMessage: {success() {}, warning() {}, error() {}}, ElMessageBox: {confirm: async () => {}}}],
+    ['@/js/config.js', config],
+    ['@/js/tasks.js', tasks],
     ['@/other/Popconfirm.vue', {default: {}}],
     ['@/js/http.js', http]
   ])
@@ -27,7 +33,7 @@ async function setup(name, props, http, onMounted) {
     }, {context})
   })
   await component.evaluate()
-  return component.namespace.default.setup(props, {expose() {}})
+  return component.namespace.default.setup(props, {expose() {}, emit() {}})
 }
 
 function preview(ani, previewAni, deleteTorrent, downloadRules) {
@@ -212,10 +218,14 @@ test('已保存订阅等待回执，失败不改状态，冲突更新整批并�
   assert.equal(view.selected.value.length, 0)
 })
 
+const empty = async () => ({data: []})
+const localReads = {recoveryFiles: empty, listAni: empty, recoveryHistory: empty}
+
 test('上传与消息只加载本地记录，逐文件或逐事件执行指定操作', async () => {
   const calls = []
   const actions = ['retryUpload', 'continueUpload', 'resendMessage']
-  const data = actions.map((action, id) => ({action, id: id + 1, hash: 'sample'}))
+  const data = actions.map((action, id) => ({action, id: id + 1, hash: 'sample', status: 'UNKNOWN',
+    kind: id === 2 ? 'MESSAGE' : 'COPY', external: id === 1 ? 'copy-1' : null}))
   const http = {deliveryTasks: async () => {
     calls.push('load')
     return {data}
@@ -224,15 +234,15 @@ test('上传与消息只加载本地记录，逐文件或逐事件执行指定�
     calls.push([action, hash, id])
     return {message: 'ok'}
   }
-  const view = await setup('DeliveryTasks', {}, http, fn => fn())
+  const view = await setup('DeliveryTasks', {mode: 'NORMAL'}, {...localReads, ...http}, fn => fn())
   await setImmediate()
   assert.deepEqual(calls, ['load'])
   for (const row of view.rows.value) {
     await view.resume(row)
     assert.deepEqual(calls.slice(-2), [[row.action, 'sample', row.id], 'load'])
   }
-  assert.equal(view.status({status: 'UNKNOWN', external: 'copy-1'}), '查询暂停')
-  assert.equal(view.status({status: 'FAILED'}), '失败')
+  assert.equal(view.status({kind: 'COPY', status: 'UNKNOWN', external: 'copy-1'}), '查询暂停')
+  assert.equal(view.status({status: 'FAILED'}), '明确失败')
   assert.equal(view.status({status: 'CANCELLED'}), '已取消')
   await view.resume({action: null})
   assert.equal(calls.length, 7)
@@ -240,12 +250,12 @@ test('上传与消息只加载本地记录，逐文件或逐事件执行指定�
 
 test('补发失败后解除忙碌状态，不触发上传或自动重复补发', async () => {
   let calls = 0
-  const view = await setup('DeliveryTasks', {}, {
+  const view = await setup('DeliveryTasks', {mode: 'NORMAL'}, {...localReads,
     deliveryTasks: async () => ({data: []}),
     resendMessage: async () => { calls++; throw new Error('failed') }
   }, fn => fn())
   await setImmediate()
-  await assert.rejects(view.resume({action: 'resendMessage', hash: 'sample', id: 7}), /failed/)
+  await view.resume({action: 'resendMessage', hash: 'sample', id: 7, status: 'UNKNOWN', kind: 'MESSAGE'})
   assert.equal(view.busy.value, false)
   assert.equal(calls, 1)
 })
@@ -304,4 +314,79 @@ test('特殊集与正片分开，选择 SP 不会把同号正片整集禁下', a
   assert.match(view.error.value, /按种子/)
   view.status.value = '待补集'
   assert.equal(view.showItems.value.length, 1)
+})
+
+test('新订阅不沿用虚构时刻，保留明确默认值', () => {
+  const draft = newSubscription({rssScheduleTime: '20:00', upload: false, downloadNew: false})
+  assert.equal(draft.rssScheduleTime, '')
+  assert.equal(draft.downloadNew, false)
+  assert.equal(draft.upload, false)
+  assert.equal(draft.message, true)
+  assert.equal(draft.autoDeleteLocalFilesHours, 2)
+  assert.equal(validSchedule({rssScheduleWeeks: [2], rssScheduleTime: '24:01'}), false)
+  assert.ok(validSchedule({rssScheduleWeeks: [1, 7], rssScheduleTime: '00:00'}))
+})
+
+test('导出移除页面摘要但保留偏移、覆盖及禁令', () => {
+  const row = {customUploadEnable: true, customUploadPathTarget: '/test', offsetScope: 'EPISODE',
+    offset: -27, episodeBans: [1], ruleRevision: 3, customTagsEnable: true, customTags: ['a']}
+  assert.deepEqual(subscriptionData({...row, progressIssues: [], progressLabel: 'test'}), row)
+  assert.equal(overrides(row), '上传目录、标签')
+})
+
+test('只允许服务器授权且符合终态与 ID 条件的任务操作', () => {
+  const task = {kind: 'COPY', status: 'UNKNOWN', hash: 'same', id: 1, action: 'continueUpload'}
+  assert.equal(tasks.permitted(task), false)
+  assert.equal(tasks.permitted({...task, external: 'id', action: 'retryUpload'}), false)
+  assert.equal(tasks.permitted({...task, external: 'id', status: 'FAILED'}), false)
+  assert.equal(tasks.permitted({...task, action: 'resendMessage'}), false)
+  assert.equal(tasks.status({...task, external: 'id', error: '查询异常'}), '查询失败')
+  assert.equal(tasks.status({...task, action: null}), '提交未知')
+})
+
+test('同 hash 按复制 ID 关联，人工确认拒绝未决 ID 和目标不一致', () => {
+  const base = {kind: 'COPY', status: 'UNKNOWN', hash: 'same', subscription: 'ani', sourceId: 'b'}
+  const rows = tasks.taskRows([{...base, id: 3, target: '/a'}, {...base, id: 4, target: '/b'}],
+    [{copy: 4, identity: 'b', destination: '/b', upload: 'UNKNOWN', cleanup: 9, status: 'UNKNOWN', reason: '人工保留'}],
+    [], [{id: 'ani', standbyRssList: [{sourceId: 'b', label: 'Mirror'}]}])
+  assert.equal(rows[0].file, undefined)
+  assert.equal(rows[1].source, '备源 Mirror')
+  assert.equal(tasks.canConfirm(rows[1]), true)
+  assert.equal(tasks.canConfirm({...rows[1], external: 'id'}), false)
+  assert.equal(tasks.canConfirm({...rows[1], target: '/changed'}), false)
+  assert.equal(tasks.status(rows[2]), '人工保留')
+})
+
+test('恢复模式禁止重试，人工保留及逐文件确认只传文件身份与目标', async () => {
+  const requests = []
+  const api = {...localReads, deliveryTasks: empty, recoveryDecision: async req => {
+    requests.push({...req})
+    return {message: 'ok'}
+  }}
+  const props = reactive({mode: 'LOCAL'})
+  const view = await setup('DeliveryTasks', props, api, fn => fn())
+  await setImmediate()
+  const file = {identity: 'x', copy: 2, destination: '/a', upload: 'UNKNOWN'}
+  const task = {kind: 'COPY', status: 'UNKNOWN', file, target: '/a'}
+  await view.decide(task, 'HOLD')
+  assert.equal(requests.length, 0)
+  props.mode = 'MANUAL'
+  await Promise.all([view.decide(task, 'CONFIRM_UPLOADED'), view.decide(task, 'CONFIRM_UPLOADED')])
+  assert.deepEqual(requests, [{copy: 2, identity: 'x', destination: '/a', action: 'CONFIRM_UPLOADED'}])
+  assert.match(tasks.cleanupText({earliest: 500}, {upload: true, autoDeleteLocalFilesEnable: true}, 'LOCAL'), /暂停/)
+})
+
+test('日志只展示脱敏文本，区分三种 RSS 结果', () => {
+  for (const message of ['?sign=fixture', 'Bearer fixture', 'response: fixture', '{"key":"fixture"}']) {
+    assert.doesNotMatch(logEntry({message}).text, /fixture/)
+  }
+  assert.deepEqual(['EMPTY', 'HTTP 502', '无新集'].map(value => logEntry({message: 'RSS 结果=' + value}).outcome),
+    ['合法空源', '来源失败', '无新增'])
+})
+
+test('上传与两种消息认证分别校验缺失字段', () => {
+  const row = {serverChanSendKey: 'demo', serverChanType: 'SERVER_CHAN', statusList: ['OMIT']}
+  assert.equal(config.missingFields(row, false), '')
+  assert.match(config.missingFields({...row, serverChanType: 'SERVER_CHAN_3'}, false), /API URL/)
+  assert.match(config.missingFields(row, true), /上传目录/)
 })

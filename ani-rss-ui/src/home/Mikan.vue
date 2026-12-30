@@ -73,7 +73,7 @@
                     <el-collapse-item v-for="it in item.items" :name="it.url">
                       <template #title>
                         <div class="flex collapse-title">
-                          <img :src="img(it)" class="cover" @click.stop="open(it.url)">
+                          <AuthImage :src="img(it)" class="cover" @click.stop="open(it.url)"/>
                           <div class="flex collapse-title">
                             <el-text :truncated="false" line-clamp="1" size="small"
                                      class="title-text">
@@ -159,10 +159,11 @@
 </template>
 
 <script setup>
+import AuthImage from "./AuthImage.vue"
 import {ref} from "vue";
 import {ElMessage, ElText} from "element-plus";
 import {DocumentCopy, Download as DownloadIcon} from "@element-plus/icons-vue";
-import {authorization} from "@/js/global.js";
+import {newSubscription} from "@/js/ani.js"
 import * as http from "@/js/http.js";
 
 // 批量添加订阅
@@ -298,7 +299,7 @@ let callback = v => {
 
 
 let img = (it) => {
-  return `api/mikanCover?img=${btoa(it['cover'])}&s=${authorization.value}`;
+  return `api/mikanCover?img=${encodeURIComponent(btoa(it['cover']))}`;
 }
 
 let showTag = () => {
@@ -322,7 +323,6 @@ let batchAddition = async () => {
   batchAdditionNum.value = 0
   batchAdditionDialogVisible.value = true
   let getBangumiId = (url) => {
-    console.log(url);
     const parsedUrl = new URL(url);
     return parsedUrl.searchParams.get('bangumiId');
   };
@@ -350,7 +350,7 @@ let batchAddition = async () => {
         "type": "mikan"
       }
 
-      ani = (await http.rssToAni(ani)).data
+      ani = newSubscription((await http.rssToAni(ani)).data)
       if (item.length > 1) {
         ani.standbyRssList = item.slice(1)
             .map(o => {

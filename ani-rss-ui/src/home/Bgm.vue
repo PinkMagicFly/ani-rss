@@ -14,8 +14,8 @@
         <el-table-column prop="id" label="id" width="80"/>
         <el-table-column label="封面" width="120">
           <template #default="it">
-            <img :alt="list[it.$index]['name']" :src="img(list[it.$index]['images']['large'])" height="100px"
-                 width="78px">
+            <AuthImage :alt="list[it.$index]['name']" :src="img(list[it.$index]['images']['large'])" height="100px"
+                 width="78px"/>
           </template>
         </el-table-column>
         <el-table-column label="名称" width="200">
@@ -36,8 +36,8 @@
   </el-dialog>
 </template>
 <script setup>
+import AuthImage from "./AuthImage.vue"
 import {ref} from "vue";
-import {authorization} from "@/js/global.js";
 import * as http from "@/js/http.js";
 
 let dialogVisible = ref(false)
@@ -69,7 +69,7 @@ let show = (s) => {
 }
 
 let img = (url) => {
-  return `api/mikanCover?img=${btoa(url)}&s=${authorization.value}`;
+  return `api/mikanCover?img=${encodeURIComponent(btoa(url))}`;
 }
 
 let ok = (it) => {

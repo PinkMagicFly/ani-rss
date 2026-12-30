@@ -1,6 +1,9 @@
 package ani.rss.baseline;
 
 import ani.rss.commons.CacheUtils;
+import ani.rss.auth.fun.Playback;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import ani.rss.config.CronConfig;
 import ani.rss.config.RecoveryMode;
 import ani.rss.controller.*;
@@ -53,6 +56,51 @@ class BackendScopeTests {
         BeanUtil.copyProperties(original, CONFIG);
         AniUtil.ANI_LIST.clear();
         AniUtil.ANI_LIST.addAll(previous);
+    }
+
+    @Test void listPreferencesDoNotReturnConnectionOrLoginSettings() {
+        CONFIG.setApiKey("sample").setProxyPassword("sample").setDownloadToolPassword("sample");
+        var preferences = new ConfigController(null).config(true).getData();
+        assertEquals(CONFIG.getShowPlaylist(), preferences.getShowPlaylist());
+        assertNull(preferences.getLogin());
+        assertNull(preferences.getUploadSettings());
+        assertNull(preferences.getMessageSettings());
+        assertFalse(GSON.toJson(preferences).contains("sample"));
+    }
+
+    @Test void nativePlaybackGrantIsLimitedToTheAuthenticatedList() {
+        CONFIG.setVerifyLoginIp(false);
+        var request = new MockHttpServletRequest();
+        var response = new MockHttpServletResponse();
+        var item = new PlayItem().setFilename("video").setSubtitles(List.of(new PlayItem.Subtitles().setUrl("subtitle")));
+        Playback.allow(request, response, List.of(item));
+        assertEquals(0, response.getCookies().length);
+        request.addHeader("Authorization", AuthUtil.getAuth(AuthUtil.getLogin()));
+        Playback.allow(request, response, List.of(item));
+        var cookie = response.getCookies()[0];
+        assertTrue(cookie.isHttpOnly());
+        assertEquals("/api/file", cookie.getPath());
+        assertEquals("Strict", cookie.getAttribute("SameSite"));
+        request.setCookies(cookie);
+        request.setParameter("filename", "video");
+        var check = new Playback();
+        request.addHeader("Sec-Fetch-Site", "cross-site");
+        assertFalse(check.apply(request));
+        request.removeHeader("Sec-Fetch-Site");
+        request.addHeader("Sec-Fetch-Site", "same-origin");
+        assertTrue(check.apply(request));
+        request.setParameter("filename", "subtitle");
+        assertTrue(check.apply(request));
+        request.setParameter("filename", "other");
+        assertFalse(check.apply(request));
+        request.setParameter("filename", "video", "other");
+        assertFalse(check.apply(request));
+        request.setParameter("filename", "video");
+        var logout = new MockHttpServletResponse();
+        Playback.clear(request, logout);
+        assertEquals(0, logout.getCookies()[0].getMaxAge());
+        CONFIG.getLogin().setPassword("changed");
+        assertFalse(check.apply(request));
     }
 
     @Test void oneScheduledRoundUsesOnlyPublicSubjectsAndQbTrackers() throws Exception {

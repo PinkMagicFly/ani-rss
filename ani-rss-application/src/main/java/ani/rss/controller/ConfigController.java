@@ -76,7 +76,12 @@ public class ConfigController extends BaseController {
     @Auth
     @Operation(summary = "获取设置")
     @PostMapping("/config")
-    public Result<Config> config() {
+    public Result<Config> config(@RequestParam(value = "display", defaultValue = "false") boolean display) {
+        if (display) {
+            Config c = ConfigUtil.CONFIG;
+            return Result.success(new Config().setWeekShow(c.getWeekShow()).setScoreShow(c.getScoreShow())
+                    .setShowPlaylist(c.getShowPlaylist()).setShowLastDownloadTime(c.getShowLastDownloadTime()));
+        }
         String version = MavenUtils.getVersion();
         String buildInfo = buildInfo();
         Config config = ObjectUtil.clone(ConfigUtil.CONFIG);

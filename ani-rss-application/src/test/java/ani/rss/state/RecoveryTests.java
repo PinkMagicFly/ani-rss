@@ -1,6 +1,7 @@
 package ani.rss.state;
 
 import ani.rss.entity.TorrentBan;
+import ani.rss.entity.RssDownloadRuleTemplate;
 import com.google.gson.JsonObject;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -46,6 +47,46 @@ class RecoveryTests {
             assertTrue(rows.next());
             return rows.getString(1);
         }
+    }
+
+    @Test void templateAndOverrideRoundTrip() throws Exception {
+        var before = batch();
+        var config = before.config();
+        var templates = new ArrayList<RssDownloadRuleTemplate>();
+        for (int i = 1; i <= 17; i++) templates.add(new RssDownloadRuleTemplate().setName("Orbit " + i)
+                .setEnable(i != 2).setUseRegex(true).setMustContain("1080[Pp]").setMustNotContain("合集" + i));
+        config.setRssDownloadRuleTemplates(templates).setProxy(true).setProxyHost("localhost").setProxyPort(8080)
+                .setCustomTags(List.of("global")).setRenameTemplate("Orbit S${season}E${episode}");
+        var ani = before.subscriptions().get(0);
+        ani.setRssDownloadRuleName("Orbit 17").setOffset(-27).setOffsetScope("RENAME")
+                .setCustomDownloadPath(true).setDownloadPath("/downloads/Orbit")
+                .setCustomUploadEnable(true).setCustomUploadPathTarget("/cloud/Orbit")
+                .setCustomTagsEnable(true).setCustomTags(List.of("sample"))
+                .setCustomRenameTemplateEnable(true).setCustomRenameTemplate("[test] S${season}E${episode}");
+        ani.getStandbyRssList().get(0).setRssDownloadRuleName("Orbit 4").setOffset(-3);
+        files.saveConfig(config);
+        files.saveSubscriptions(config.getBatchId(), before.subscriptions());
+        var zip = new ByteArrayOutputStream();
+        files.snapshot(zip);
+        files.restore(new ByteArrayInputStream(zip.toByteArray()), runtime);
+        files.startup();
+        var after = batch();
+        var restored = after.subscriptions().get(0);
+        assertEquals(templates, after.config().getRssDownloadRuleTemplates());
+        assertTrue(after.config().getProxy());
+        assertEquals(config.getProxyHost(), after.config().getProxyHost());
+        assertEquals(config.getCustomTags(), after.config().getCustomTags());
+        assertEquals(config.getRenameTemplate(), after.config().getRenameTemplate());
+        assertEquals(ani.getStandbyRssList(), restored.getStandbyRssList());
+        assertEquals(ani.getOffset(), restored.getOffset());
+        assertEquals(ani.getOffsetScope(), restored.getOffsetScope());
+        assertEquals(ani.getRssDownloadRuleName(), restored.getRssDownloadRuleName());
+        assertTrue(restored.getCustomDownloadPath() && restored.getCustomUploadEnable()
+                && restored.getCustomTagsEnable() && restored.getCustomRenameTemplateEnable());
+        assertEquals(ani.getCustomTags(), restored.getCustomTags());
+        assertEquals(ani.getDownloadPath(), restored.getDownloadPath());
+        assertEquals(ani.getCustomUploadPathTarget(), restored.getCustomUploadPathTarget());
+        assertEquals(ani.getCustomRenameTemplate(), restored.getCustomRenameTemplate());
     }
 
     @Test

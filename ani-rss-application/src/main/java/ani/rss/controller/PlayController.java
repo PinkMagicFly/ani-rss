@@ -1,6 +1,8 @@
 package ani.rss.controller;
 
 import ani.rss.annotation.Auth;
+import ani.rss.auth.fun.Playback;
+import ani.rss.entity.Global;
 import ani.rss.commons.FileUtils;
 import ani.rss.entity.Ani;
 import ani.rss.entity.PlayItem;
@@ -90,6 +92,10 @@ public class PlayController extends BaseController {
     @Operation(summary = "获取视频列表")
     @PostMapping("/playList")
     public Result<List<PlayItem>> playList(@RequestBody Ani ani) {
+        if ("true".equals(Global.REQUEST.get().getParameter("release"))) {
+            Playback.clear(Global.REQUEST.get(), Global.RESPONSE.get());
+            return Result.success(List.of());
+        }
         String url = ani.getUrl();
         Optional<Ani> first = AniUtil.ANI_LIST
                 .stream()
@@ -106,6 +112,7 @@ public class PlayController extends BaseController {
         // 按照集数排序
         CollUtil.sort(collect, Comparator.comparingDouble(PlayItem::getEpisode));
 
+        Playback.allow(Global.REQUEST.get(), Global.RESPONSE.get(), collect);
         return Result.success(collect);
     }
 

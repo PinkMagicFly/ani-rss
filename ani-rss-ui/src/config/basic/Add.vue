@@ -20,12 +20,6 @@
       <div>
         <el-switch v-model="props.config.tmdbId"/>
         <br>
-        <el-checkbox
-            :disabled="!props.config.tmdbId"
-            v-model="props.config.tmdbIdPlexMode"
-            label="Plex Mode"
-        />
-        <br>
         <el-text class="mx-1" size="small">
           自动获取tmdbId, 如: 女仆冥土小姐。 [tmdbid=242143]
         </el-text>
@@ -61,9 +55,6 @@
         </div>
       </div>
     </el-form-item>
-    <el-form-item label="自动刮削">
-      <el-switch v-model:model-value="props.config['scrape']"/>
-    </el-form-item>
     <el-form-item label="开启全局排除">
       <el-switch v-model:model-value="props.config.enabledExclude" :disabled="props.config.importExclude"/>
     </el-form-item>
@@ -89,7 +80,7 @@
         </div>
       </div>
     </el-form-item>
-    <el-form-item label="自动上传">
+    <el-form-item label="新订阅自动上传">
       <el-switch v-model="props.config['upload']"/>
     </el-form-item>
     <el-form-item label="自动替换">

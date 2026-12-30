@@ -71,6 +71,7 @@ let user = ref({
  * 登录
  */
 let login = () => {
+  if (loading.value) return
   let {username, password} = user.value;
 
   if (!password || !username) {
@@ -93,6 +94,7 @@ let login = () => {
 
         authorization.value = res.data
       })
+      .catch(() => { /* The API displays authentication errors. */ })
       .finally(() => {
         loading.value = false
       })
@@ -113,6 +115,7 @@ let test = () => {
         }
         authorization.value = ''
       })
+      .catch(() => { /* Manual login is available without the whitelist check. */ })
 }
 
 onMounted(() => {
