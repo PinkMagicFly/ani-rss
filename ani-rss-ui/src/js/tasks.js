@@ -6,6 +6,7 @@ const statuses = {READY: '未提交', CLAIMED: '准备中', INTENT: '提交中',
 
 export function status(task) {
     if (task.kind === 'CLEANUP') {
+        if (task.file && needsSeedingReview(task.file)) return '做种待核对'
         if (task.error === '人工保留') return '人工保留'
         if (task.status === 'UNKNOWN') return '清理暂停'
         if (task.status === 'READY') return '等待清理'
@@ -42,8 +43,18 @@ export function retentionHours(ani) {
     return Math.max(2, ani?.autoDeleteLocalFilesHours || 2)
 }
 
+function needsSeedingReview(file) {
+    if (!file.pause) return false
+    try {
+        return JSON.parse(file.pause)?.phase === 'REVIEW'
+    } catch {
+        return true
+    }
+}
+
 export function cleanupText(file, ani, mode) {
     if (file.status === 'SUCCEEDED') return '清理已完成'
+    if (needsSeedingReview(file)) return '未能确认是谁暂停了任务，自动清理已暂停。请在 qB 检查做种状态。'
     if (file.status === 'UNKNOWN') return file.reason || '清理暂停，待核对'
     const due = file.earliest && Math.max(file.earliest + (retentionHours(ani) - 2) * 3600000, file.next || 0)
     const reason = mode !== 'NORMAL' ? '恢复模式暂停清理' : !ani?.autoDeleteLocalFilesEnable || !ani.upload

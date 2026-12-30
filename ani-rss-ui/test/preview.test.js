@@ -504,3 +504,12 @@ test('续办严格使用服务端未完成清单', async () => {
   await view.confirm()
   assert.deepEqual(sent,[['old'],'previous',true])
 })
+
+test('show unresolved qB pauses separately from upload success', () => {
+  const file = {pause: JSON.stringify({phase: 'REVIEW'}), status: 'READY', earliest: 500}
+  assert.equal(tasks.status({kind: 'CLEANUP', file, status: 'READY'}), '做种待核对')
+  assert.match(tasks.cleanupText(file, {}, 'NORMAL'), /自动清理已暂停/)
+  assert.equal(tasks.status({kind: 'COPY', file, status: 'SUCCEEDED'}), '上传成功')
+  file.pause = JSON.stringify({phase: 'RELEASED'})
+  assert.equal(tasks.status({kind: 'CLEANUP', file, status: 'READY'}), '等待清理')
+})

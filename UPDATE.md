@@ -1,8 +1,14 @@
-# ani-rss v1.11 候选版本
+# ani-rss v1.12 候选版本
 
-从 [v1.8](BASELINE-v1.8.md) 升级。基线源码提交为 `60fe6c39ec1d9ed6f0e7a66a63ae25ddca4add02`，旧运行镜像记录 Maven 3.0.24、build_info 68cb7f51。精确回退请使用原镜像 ID 和同批旧数据。v1.11 仅验证 linux/amd64 隔离环境。生产单集和晚间链路仍需单独验证。
+从 [v1.8](BASELINE-v1.8.md) 升级。基线源码提交为 `60fe6c39ec1d9ed6f0e7a66a63ae25ddca4add02`，旧运行镜像记录 Maven 3.0.24、build_info 68cb7f51。精确回退请使用原镜像 ID 和同批旧数据。
 
-## v1.11 删除订阅
+## v1.12 做种恢复与播放
+
+- qB 接受暂停命令后可能稍晚才更新状态。程序会在本次操作内短暂复查，确认任务、添加时间、目录和专用标签均匹配才自动恢复。请求结果未知、重启中断或标签变化时仍保留文件，任务页会提示检查做种状态。
+- 修复视频字节范围的末字节缺失和单字节请求返回整文件的问题，支持尾部区间和超出范围时的 416 响应。
+- Bangumi 分集请求超时延至 10 秒，失败仍可使用条目集数。保留原有两小时清理下限和同名保护设置。数据版本不变。
+
+## v1.12 删除订阅
 
 **永久删除包括未上传、未完成、做种中及人工保留的专属媒体。** 仅暂停追番请选择停订。确认框会列出任务、文件、空间估算、上传风险与冲突。需同时升级前后端。单删与批删先确认清单，再同步核对 qB、逐文件清除、处理应用备份和本地记录。网盘文件保持原状。共享冲突和未知外部结果必须先核对。失败后从列表的续办入口继续，勿自行清除待办或从旧快照覆盖。
 
@@ -32,15 +38,15 @@
 ```bash
 set -eu
 repo=PinkMagicFly/ani-rss
-git clone --branch v1.11 --single-branch https://github.com/$repo.git source
-gh release download v1.11 -R "$repo" -p ani-rss-v1.11-image.tar.gz -p SHA256SUMS -p manifest.json
+git clone --branch v1.12 --single-branch https://github.com/$repo.git source
+gh release download v1.12 -R "$repo" -p ani-rss-v1.12-image.tar.gz -p SHA256SUMS -p manifest.json
 sha256sum -c SHA256SUMS
 test "$(git -C source rev-parse HEAD)" = "$(jq -r .commit manifest.json)"
 id=$(jq -r .imageId manifest.json)
-if ! docker image inspect ani-rss:v1.11 >/dev/null 2>&1; then
-  docker image load -i ani-rss-v1.11-image.tar.gz
+if ! docker image inspect ani-rss:v1.12 >/dev/null 2>&1; then
+  docker image load -i ani-rss-v1.12-image.tar.gz
 fi
-test "$(docker image inspect ani-rss:v1.11 --format '{{.Id}}')" = "$id"
+test "$(docker image inspect ani-rss:v1.12 --format '{{.Id}}')" = "$id"
 docker image inspect "$id" --format '{{json .Config.Labels}}'
 ```
 

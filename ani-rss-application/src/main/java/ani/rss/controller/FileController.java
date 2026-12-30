@@ -15,18 +15,14 @@ import cn.hutool.core.util.URLUtil;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import lombok.Cleanup;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpRange;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.File;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.io.RandomAccessFile;
-import java.nio.channels.Channels;
-import java.nio.channels.FileChannel;
 
 @Slf4j
 @RestController
@@ -75,17 +71,24 @@ public class FileController extends BaseController {
             response.setContentType(contentType);
             response.setHeader(Header.ACCEPT_RANGES, "bytes");
             String rangeHeader = request.getHeader("Range");
-            if (StrUtil.isNotBlank(rangeHeader) && rangeHeader.startsWith("bytes=")) {
-                String[] range = rangeHeader.substring(6).split("-");
-                if (range.length > 0) {
-                    start = Long.parseLong(range[0]);
+            // Ignore multipart requests and serve the full representation.
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=") && !rangeHeader.contains(",")) {
+                try {
+                    var ranges = HttpRange.parseRanges(rangeHeader);
+                    if (ranges.size() != 1) throw new IllegalArgumentException();
+                    var range = ranges.get(0);
+                    start = range.getRangeStart(fileLength);
+                    end = range.getRangeEnd(fileLength);
+                    if (start < 0 || start >= fileLength || end < start) throw new IllegalArgumentException();
+                } catch (IllegalArgumentException invalid) {
+                    response.setStatus(HttpServletResponse.SC_REQUESTED_RANGE_NOT_SATISFIABLE);
+                    response.setHeader(Header.CONTENT_RANGE, "bytes */" + fileLength);
+                    response.setContentLengthLong(0);
+                    return;
                 }
-                if (range.length > 1) {
-                    end = Long.parseLong(range[1]);
-                }
+                response.setHeader(Header.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + fileLength);
+                hasRange = true;
             }
-            response.setHeader(Header.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + fileLength);
-            hasRange = true;
         } else {
             long maxAge = 0;
 
@@ -99,29 +102,14 @@ public class FileController extends BaseController {
             response.setContentType(contentType);
         }
 
-        try {
+        try (InputStream input = FileUtil.getInputStream(file)) {
+            long length = end - start + 1;
             if (hasRange) {
-                long length = end - start;
-                response.setStatus(206);
-                @Cleanup
-                OutputStream out = response.getOutputStream();
-                @Cleanup
-                RandomAccessFile randomAccessFile = new RandomAccessFile(file, "r");
-                randomAccessFile.seek(start);
-                @Cleanup
-                FileChannel channel = randomAccessFile.getChannel();
-                @Cleanup
-                InputStream inputStream = Channels.newInputStream(channel);
-                IoUtil.copy(inputStream, out, 40960, length, null);
-            } else {
-                response.setContentLengthLong(file.length());
-
-                @Cleanup
-                InputStream inputStream = FileUtil.getInputStream(file);
-                @Cleanup
-                OutputStream outputStream = response.getOutputStream();
-                IoUtil.copy(inputStream, outputStream);
+                input.skipNBytes(start);
+                response.setStatus(HttpServletResponse.SC_PARTIAL_CONTENT);
             }
+            response.setContentLengthLong(length);
+            if (length > 0) IoUtil.copy(input, response.getOutputStream(), 40960, length, null);
         } catch (Exception e) {
             String message = ExceptionUtils.getMessage(e);
             log.debug(message, e);

@@ -43,9 +43,21 @@ public final class SeedingManager {
                 if (!qb.addTags(torrent.info(), tag)) continue;
                 var check = QbSnapshot.read(CONFIG).torrents().get(entry.hash());
                 if (!matches(entry, intent, check) || !check.seeding() || !qb.pause(check.info())) continue;
-                var stopped = QbSnapshot.read(CONFIG).torrents().get(entry.hash());
-                if (matches(entry, intent, stopped) && stopped.paused())
-                    journal.record(entry, new Pause(OWNED, tag, torrent.added(), now, "上传文件", entry.users()), null, now);
+                // qB can acknowledge stop before its inventory reflects the transition.
+                // Never infer ownership after a lost response or a restart.
+                for (int delay : new int[]{0, 100, 200, 400, 800}) {
+                    if (delay > 0) Thread.sleep(delay);
+                    var stopped = QbSnapshot.read(CONFIG).torrents().get(entry.hash());
+                    if (!matches(entry, intent, stopped)) break;
+                    if (stopped.paused()) {
+                        journal.record(entry, new Pause(OWNED, tag, torrent.added(), now, "上传文件", entry.users()), null, now);
+                        break;
+                    }
+                    if (!stopped.seeding()) break;
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("暂停状态核对被中断", interrupted);
             } catch (RuntimeException ex) {
                 log.warn("下载 {} 无法确认暂停状态，请核对 qB", entry.id());
             }

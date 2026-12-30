@@ -811,6 +811,46 @@ class DeliveryTests {
             assertFalse(Files.exists(video), cleanup.files().toString());
         }
 
+        @Test void delayedQbStopBecomesOwnedOnlyAfterTheSameTaskShowsTheTag() throws Exception {
+            register();
+            local.torrents = "[]";
+            var states = new java.util.concurrent.ConcurrentLinkedQueue<>(List.of(
+                    "stalledUP", "uploading", "uploading", "stoppedUP", "stoppedUP", "stalledUP"));
+            local.onInventory = () -> {
+                String state = states.poll();
+                if (state != null) snapshot(state);
+            };
+            local.script(ID, task("copy-1", 2));
+            assertTrue(copy());
+            poll();
+            assertEquals(1, count(COPY));
+            verify(qb, times(1)).pause(any());
+            verify(qb, times(1)).resume(any());
+            assertTrue(cleanup.files().get(0).pause().contains("RELEASED"));
+        }
+
+        @ParameterizedTest @ValueSource(strings={"stoppedUP", "lostTag", "replaced"})
+        void delayedPauseOnlyResumesTheSameTask(String scenario) throws Exception {
+            register();
+            snapshot("stalledUP");
+            doAnswer(call -> {
+                String old = local.torrents;
+                if (scenario.equals("lostTag")) tag = "";
+                snapshot("stoppedUP");
+                if (scenario.equals("replaced")) local.torrents = local.torrents.replace("1234,", "2345,");
+                local.script(INFO, old, local.torrents, local.torrents);
+                return true;
+            }).when(qb).pause(any());
+            local.script(ID, task("copy-1", 2));
+            assertTrue(copy());
+            poll();
+            boolean owned = scenario.equals("stoppedUP");
+            verify(qb, times(1)).pause(any());
+            verify(qb, times(owned ? 1 : 0)).resume(any());
+            assertTrue(cleanup.files().get(0).pause().contains(owned ? "RELEASED" : "REVIEW"));
+            assertEquals(1, count(COPY));
+        }
+
         @Test void interruptedPauseWithUnknownOwnerRequiresReview() throws Exception {
             register();
             snapshot("uploading");

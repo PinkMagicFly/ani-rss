@@ -68,6 +68,38 @@ class BackendScopeTests {
         assertFalse(GSON.toJson(preferences).contains("sample"));
     }
 
+    @Test void videoRangesAreInclusiveAndBounded() throws Exception {
+        Path video = Files.writeString(root.resolve("test.mp4"), "0123456789");
+        checkRange(video, null, 200, null, "0123456789");
+        checkRange(video, "bytes=0-0", 206, "bytes 0-0/10", "0");
+        checkRange(video, "bytes=3-6", 206, "bytes 3-6/10", "3456");
+        checkRange(video, "bytes=7-", 206, "bytes 7-9/10", "789");
+        checkRange(video, "bytes=-2", 206, "bytes 8-9/10", "89");
+        checkRange(video, "bytes=9-999", 206, "bytes 9-9/10", "9");
+        checkRange(video, "bytes=10-", 416, "bytes */10", "");
+        checkRange(video, "bytes=3-1", 416, "bytes */10", "");
+        checkRange(video, "bytes=bad", 416, "bytes */10", "");
+        checkRange(video, "bytes=0-0,4-6", 200, null, "0123456789");
+    }
+
+    private void checkRange(Path video, String range, int status, String contentRange, String body) throws Exception {
+        var request = new MockHttpServletRequest();
+        if (range != null) request.addHeader("Range", range);
+        var response = new MockHttpServletResponse();
+        Global.REQUEST.set(request);
+        Global.RESPONSE.set(response);
+        try {
+            new FileController().file(cn.hutool.core.codec.Base64.encode(video.toString()));
+            assertEquals(status, response.getStatus(), range);
+            assertEquals(contentRange, response.getHeader("Content-Range"), range);
+            assertEquals(body.length(), response.getContentLengthLong(), range);
+            assertEquals(body, response.getContentAsString(), range);
+        } finally {
+            Global.REQUEST.remove();
+            Global.RESPONSE.remove();
+        }
+    }
+
     @Test void nativePlaybackGrantIsLimitedToTheAuthenticatedList() {
         CONFIG.setVerifyLoginIp(false);
         var request = new MockHttpServletRequest();

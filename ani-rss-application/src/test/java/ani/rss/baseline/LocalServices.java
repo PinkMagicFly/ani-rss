@@ -42,6 +42,7 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
     private final java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newCachedThreadPool();
     volatile String torrents = "[]";
     volatile Runnable onLookup = () -> {};
+    volatile Runnable onInventory = () -> {};
     volatile String addResponse = "Ok.";
     volatile Runnable onAdd = () -> {};
 
@@ -117,6 +118,7 @@ final class LocalServices extends ProxySelector implements AutoCloseable {
                         yield "<rss><channel/></rss>";
                     }
                     case INFO -> {
+                        onInventory.run();
                         if (exchange.getRequestURI().getQuery() != null) onLookup.run();
                         yield torrents;
                     }

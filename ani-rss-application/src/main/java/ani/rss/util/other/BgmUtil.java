@@ -157,7 +157,7 @@ public class BgmUtil {
     private static final int PAGE_SIZE = 200;
 
     private static JsonObject episodePage(String subjectId, int type, int offset, int limit) {
-        return throttled(HttpReq.get(host + "/v0/episodes").timeout(5000))
+        return throttled(HttpReq.get(host + "/v0/episodes").timeout(10_000))
                 .form("subject_id", subjectId)
                 .form("type", type)
                 .form("limit", limit)
