@@ -14,6 +14,7 @@ import java.util.Date;
 @Accessors(chain = true)
 @Schema(description = "下载项")
 public class Item implements Serializable {
+    private String episodeType;
     private String sourceId;
     private Double sourceEpisode;
     private Integer offsetSnapshot;

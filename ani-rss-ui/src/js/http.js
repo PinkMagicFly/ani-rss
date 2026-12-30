@@ -375,3 +375,6 @@ export const deliveryTasks = () => api.post('api/deliveryTasks')
 export const retryUpload = (hash, id) => api.post(`api/retryUpload?hash=${encodeURIComponent(hash)}&id=${id}`)
 export const continueUpload = (hash, id) => api.post(`api/continueUpload?hash=${encodeURIComponent(hash)}&id=${id}`)
 export const resendMessage = (hash, id) => api.post(`api/resendMessage?id=${id}${hash ? "&hash=" + encodeURIComponent(hash) : ""}`)
+
+export const episodeProgress = request => api.post(
+    request.action === 'PREVIEW' ? 'api/episodeProgress' : 'api/episodeAction', request)

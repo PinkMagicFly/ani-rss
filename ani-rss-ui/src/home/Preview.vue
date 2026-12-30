@@ -49,7 +49,9 @@
                          @change="value => toggle(row, value)"/>
           </template>
         </el-table-column>
-        <el-table-column label="逻辑集" prop="logicalEpisode" width="68" fixed/>
+        <el-table-column label="逻辑集" width="86" fixed>
+          <template #default="{row}">{{ row.episodeType ? row.episodeType + ' ' + row.sourceEpisode : row.logicalEpisode }}</template>
+        </el-table-column>
         <el-table-column label="来源" width="140">
           <template #default="{row}">
             {{ row.master ? '主' : '备' }} · {{ labels.get(row.sourceId) || row.subgroup }}
@@ -154,7 +156,7 @@ const filters = {
   '所有状态': () => true,
   '已禁下': row => blocked(row) || row.torrentBanned,
   '不自动投递': row => row.autoDownload === false,
-  '待补集': row => data.value.omitList.includes(row.markerEpisode ?? row.episode),
+  '待补集': row => !row.episodeType && data.value.omitList.includes(row.logicalEpisode ?? row.episode),
   '整集禁下': blocked,
   '单种禁下': row => row.torrentBanned,
   '有视频': row => row.diskFile,
@@ -168,7 +170,8 @@ const filters = {
 const showItems = computed(() => data.value.items.filter(row =>
     (!sourceSelect.value || row.sourceId === sourceSelect.value) && filters[status.value](row)))
 const selected = computed(() => showItems.value.filter(row => selection.value.has(row.rowId)))
-const episodes = computed(() => new Set(selected.value.map(row => row.logicalEpisode)))
+const episodes = computed(() => new Set(selected.value.map(row =>
+    row.episodeType ? row.episodeType + '/' + row.sourceEpisode : row.logicalEpisode)))
 const hashes = computed(() => [...new Set(selected.value.map(row => row.infoHash || row.torrent))])
 const cacheHashes = computed(() => [...new Set(selected.value.filter(row => row.cached && row.infoHash &&
     !row.infoHash.includes(',')).map(row => row.infoHash))])
@@ -283,8 +286,8 @@ function reflectRules(rules, submitted) {
   const unknown = bans.some(ban => !reliableHash(ban))
   const linked = new Set()
   for (const row of data.value.items) {
-    row.episodeBanned = rules.episodeBans?.includes(row.logicalEpisode) ||
-        (rules.notDownload || []).some(number => legacyMatch(number, row, rules))
+    row.episodeBanned = !row.episodeType && (rules.episodeBans?.includes(row.logicalEpisode) ||
+        (rules.notDownload || []).some(number => legacyMatch(number, row, rules)))
     row.torrentBanned = bans.some(ban => matches(ban, target(row)))
     if (row.torrentBanned && reliableHash(row)) linked.add(row.infoHash.toLowerCase())
     if (submitted) {
@@ -294,7 +297,7 @@ function reflectRules(rules, submitted) {
   }
   for (const row of data.value.items) {
     if (linked.has(row.infoHash?.toLowerCase())) row.torrentBanned = true
-    row.skipReason = row.episodeBanned && rules.notDownload?.length && rules.legacyOffsets?.length > 1
+    row.skipReason = row.episodeType ? '特殊集或合集，需核对文件归属' : row.episodeBanned && rules.notDownload?.length && rules.legacyOffsets?.length > 1
         ? '旧命名号对应多个逻辑集，请核对'
         : !row.torrentBanned && !row.episodeBanned && (unknown || !reliableHash(row)) ? '种子身份待核对' : ''
   }
@@ -323,6 +326,10 @@ function draftRules(ani, changes) {
 async function changeRules(scope, action) {
   if (loading.value || !selected.value.length) return
   const ani = props.ani
+  if (scope === 'EPISODE' && selected.value.some(row => row.episodeType)) {
+    error.value = '特殊集或合集请按种子操作，以免修改同号正片'
+    return
+  }
   const changes = selected.value.map(row => ({scope, action, logicalEpisode: row.logicalEpisode,
     episode: row.episode, ...target(row)}))
   if (scope === 'TORRENT' && changes.some(c => !c.infoHash && !c.aliases.length)) {

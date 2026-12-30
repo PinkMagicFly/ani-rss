@@ -24,6 +24,7 @@ public final class DownloadJournal {
     public enum Reason { ALLOW, EPISODE_BANNED, TORRENT_BANNED, IDENTITY_UNKNOWN, STALE, DISABLED }
 
     public static Reason reason(Ani ani, Item item) {
+        if (item.getEpisodeType() != null) return Reason.DISABLED;
         if (item.getSourceEpisode() == null || item.getOffsetSnapshot() == null || item.getEpisode() == null)
             return Reason.IDENTITY_UNKNOWN;
         if (SubscriptionRules.episodeBanned(ani, item)) return Reason.EPISODE_BANNED;

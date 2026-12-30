@@ -118,6 +118,29 @@ public final class DownloadCompletion {
         return result;
     }
 
+    int backfill(Ani ani, ani.rss.state.EpisodeSnapshot.Attempt attempt) throws SQLException {
+        var c = enabled(NotificationTypeEnum.OPEN_LIST_UPLOAD);
+        if (!Boolean.TRUE.equals(ani.getUpload()) || c == null || !attempt.downloaded()
+                || attempt.files().stream().noneMatch(f -> "VIDEO".equals(f.role()))) return 0;
+        List<Media> files = new ArrayList<>();
+        Path directory = destination(ani, c);
+        try {
+            for (var f : attempt.files()) {
+                Path source = absolute(f.path());
+                Path mapped = map(c, source);
+                if (directory.getName(0).equals(mapped.getName(0))
+                        || !matches(f.identity(), identity(source, f.bytes()))) return 0;
+                var tracking = new Tracking(OpenListClient.origin(c), mapped.toString(), 0, 0, 0, 0);
+                String name = source.getFileName().toString();
+                files.add(new Media(name, f.role(), f.path(), f.identity(), f.bytes(),
+                        directory.resolve(name).toString(), tracking, null));
+            }
+        } catch (IOException | IllegalArgumentException invalid) {
+            return 0;
+        }
+        return journal.backfill(attempt, files);
+    }
+
     private Path destination(Ani ani, NotificationConfig config) {
         String template = ani.getCustomUploadEnable() ? ani.getCustomUploadPathTarget()
                 : ani.getOva() ? config.getOpenListUploadOvaPath() : config.getOpenListUploadPath();

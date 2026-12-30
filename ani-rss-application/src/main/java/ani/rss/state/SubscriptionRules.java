@@ -99,7 +99,8 @@ public final class SubscriptionRules {
     }
 
     public static void preserve(Ani current, Ani incoming) {
-        incoming.setId(current.getId()).setSourceId(current.getSourceId()).setFormBatch(current.getFormBatch())
+        incoming.setTracking(current.getTracking()).setId(current.getId()).setSourceId(current.getSourceId())
+                .setFormBatch(current.getFormBatch())
                 .setNotDownload(current.getNotDownload()).setTorrentBans(current.getTorrentBans())
                 .setLegacyOffsets(current.getLegacyOffsets()).setEpisodeBans(current.getEpisodeBans())
                 .setRuleRevision(current.getRuleRevision());

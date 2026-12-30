@@ -8,6 +8,7 @@ import ani.rss.enums.StringEnum;
 import ani.rss.state.DownloadJournal;
 import ani.rss.state.TorrentIdentity;
 import ani.rss.state.StateStore;
+import ani.rss.state.EpisodeSnapshot;
 import ani.rss.state.SubscriptionRules;
 import ani.rss.util.other.*;
 import cn.hutool.core.util.ObjectUtil;
@@ -86,10 +87,11 @@ public final class PreviewService {
             }
         }
         for (Item item : items) {
-            item.setEpisodeBanned(SubscriptionRules.episodeBanned(rules, item))
+            item.setEpisodeBanned(item.getEpisodeType() == null && SubscriptionRules.episodeBanned(rules, item))
                     .setTorrentBanned(TorrentIdentity.banned(rules.getTorrentBans(), item));
             if (DownloadJournal.reason(rules, item) == DownloadJournal.Reason.IDENTITY_UNKNOWN)
                 item.setSkipReason("种子身份待核对");
+            if (item.getEpisodeType() != null) item.setSkipReason("特殊集或合集，需核对文件归属");
             if (item.getEpisodeBanned() && !rules.getNotDownload().isEmpty() && rules.getLegacyOffsets().size() > 1)
                 item.setSkipReason("旧命名号对应多个逻辑集，请核对");
         }
@@ -98,8 +100,25 @@ public final class PreviewService {
             File dir = TorrentUtil.torrentDirectory(ConfigUtil.getConfigDir(), saved);
             for (File file : FileUtils.listFiles(dir)) if (file.isFile()) cache.add(file.getName());
         }
-        evidence(ani, saved != null, path, cache, items);
-        List<Integer> missing = ItemsUtil.omitList(ani, cache);
+        File[] media = FileUtils.listFiles(path);
+        EpisodeSnapshot snapshot = null;
+        if (saved != null) {
+            try {
+                snapshot = EpisodeSnapshot.read(DownloadJournal.store(), saved.getId(), saved.getSeason(),
+                        saved.getOva() ? "OVA" : "TV");
+            } catch (SQLException ignored) {
+                // An unavailable journal must not be reported as an empty one.
+            }
+        }
+        evidence(ani, saved != null, media, cache, items, snapshot == null ? null : snapshot.evidence());
+        List<Integer> missing = List.of();
+        if (snapshot != null && Boolean.TRUE.equals(ConfigUtil.CONFIG.getOmit()) && Boolean.TRUE.equals(saved.getOmit())) {
+            cache.addAll(snapshot.cache());
+            var tracking = EpisodePlan.state(saved);
+            EpisodePlan.remember(saved, tracking, items);
+            saved.setTracking(tracking);
+            missing = List.copyOf(new EpisodePlan(saved, new EpisodePlan.Local(snapshot, cache, path, media), null, System.currentTimeMillis()).gaps);
+        }
         Map<String, Object> result = new HashMap<>(Map.of("downloadPath", path, "items", items,
                 "sources", sources, "omitList", missing));
         if (current != null) result.put("rules", Map.of("ruleRevision", rules.getRuleRevision(),
@@ -121,6 +140,7 @@ public final class PreviewService {
                 double raw = item.getSourceEpisode(), logical = raw + item.getOffsetSnapshot();
                 String hash = item.getInfoHash();
                 String identity = validHash(hash) ? hash : item.getTorrent();
+                if (item.getEpisodeType() != null) identity = item.getEpisodeType() + "/" + identity;
                 String row = id + ":" + stable(identity, String.valueOf(raw), String.valueOf(logical));
                 item.setRowId(row).setLogicalEpisode(logical).setAutoDownload(auto)
                         .setMarkerEpisode(Ani.OFFSET_SCOPE_RENAME.equals(item.getScopeSnapshot()) ? raw : logical);
@@ -145,24 +165,17 @@ public final class PreviewService {
 
     private static final Pattern EPISODE = Pattern.compile(StringEnum.SEASON_REG + "(?![0-9]|[.][0-9])");
 
-    private static void evidence(Ani ani, boolean saved, String path, Set<String> cache, List<Item> items) {
+    private static void evidence(Ani ani, boolean saved, File[] files, Set<String> cache, List<Item> items,
+                                 Map<StateStore.PreviewKey, StateStore.Evidence> journal) {
         Set<Double> media = new HashSet<>();
         Set<String> names = new HashSet<>();
-        for (File file : FileUtils.listFiles(path)) {
+        for (File file : files) {
             if (!file.isFile() || !FileUtils.isVideoFormat(file.getName())) continue;
             String name = file.getName().replaceFirst("[.][^.]+$", "");
             names.add(name);
             var token = EPISODE.matcher(name);
             if (token.find() && Double.parseDouble(token.group(1)) == ani.getSeason())
                 media.add(Double.valueOf(token.group(2)));
-        }
-        Map<StateStore.PreviewKey, StateStore.Evidence> journal = null;
-        if (saved) {
-            try {
-                journal = DownloadJournal.store().preview(ani.getId(), ani.getSeason(), ani.getOva() ? "OVA" : "TV");
-            } catch (SQLException ignored) {
-                // An unavailable journal must not be reported as an empty one.
-            }
         }
         Map<String, String> submitted = new HashMap<>();
         if (journal != null) journal.forEach((key, state) -> {

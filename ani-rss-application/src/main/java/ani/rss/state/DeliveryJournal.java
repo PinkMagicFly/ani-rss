@@ -234,6 +234,44 @@ public final class DeliveryJournal {
 
     public List<Row> list() throws SQLException { return store.transaction(db -> rows(db, null, null)); }
 
+    /** Only explicit user verification may retry a terminal failure. Keep its old ID in the audit trail. */
+    public int retryFailed(long copy, String external) throws SQLException {
+        return store.transaction(db -> update(db, """
+                UPDATE work SET status='READY',evidence=json_set(evidence,'$.previousFailure',external_id),
+                    external_id=NULL,error_kind=NULL,next_run=0,intent_at=NULL
+                WHERE id=? AND kind='COPY' AND status='UNKNOWN' AND error_kind='COPY_FAILED'
+                  AND external_id=? AND token IS NULL AND receipt IS NULL
+                """, copy, external));
+    }
+
+    /** Reuse a verified qB manifest if upload was switched on after completion. All files or none. */
+    public int backfill(EpisodeSnapshot.Attempt attempt, List<Media> files) throws SQLException {
+        return store.transaction(db -> {
+            if (files.size() != attempt.files().size() || files.isEmpty()) return 0;
+            if (id(db, """
+                    SELECT count(*) FROM media_file m LEFT JOIN work c ON c.file_id=m.id AND c.kind='COPY'
+                    WHERE m.download_id=? AND c.id IS NULL
+                    """, attempt.id()) != files.size()) return 0;
+            for (int i = 0; i < files.size(); i++) {
+                Media f = files.get(i);
+                long file = attempt.files().get(i).id();
+                if (update(db, """
+                        INSERT INTO work(kind,event_id,episode_id,version,candidate_id,file_id,target,evidence,status,error_kind)
+                        SELECT 'COPY',?,d.episode_id,d.version,d.candidate_id,m.id,?,?,'READY',NULL
+                        FROM media_file m JOIN work d ON d.id=m.download_id
+                        WHERE m.id=? AND d.id=? AND d.kind='DOWNLOAD' AND d.status='SUCCEEDED'
+                          AND d.receipt='QB_COMPLETE' AND m.identity=? AND m.source_path=? AND m.size=?
+                          AND NOT EXISTS(SELECT 1 FROM work w JOIN media_file x ON w.file_id=x.id
+                            WHERE w.kind='COPY' AND (w.target=? COLLATE NOCASE OR x.source_path=? OR x.identity=?))
+                        """, "copy/" + file, f.target, GsonStatic.toJson(f.tracking), file, attempt.id(),
+                        f.identity, f.source, f.size, f.target, f.source, f.identity) != 1)
+                    throw new SQLException("补传文件身份或目的地冲突");
+            }
+            update(db, "UPDATE work SET error_kind=NULL WHERE id=?", attempt.id());
+            return files.size();
+        });
+    }
+
     public int resume(String action, String hash, Long job, long now) throws SQLException {
         if (job == null && !"retryUpload".equals(action)) return 0;
         if ((hash == null || hash.isBlank()) && !"resendMessage".equals(action)) return 0;

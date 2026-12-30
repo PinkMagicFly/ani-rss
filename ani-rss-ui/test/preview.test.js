@@ -11,7 +11,7 @@ async function setup(name, props, http, onMounted) {
   const source = readFileSync(new URL('../src/home/' + name + '.vue', import.meta.url), 'utf8')
   const {descriptor} = parse(source)
   const {content} = compileScript(descriptor, {id: name})
-  const context = createContext({})
+  const context = createContext({window: {}})
   const component = new SourceTextModule(content, {context})
   const imports = new Map([
     ['vue', {ref, computed, watch, onMounted}],
@@ -248,4 +248,60 @@ test('补发失败后解除忙碌状态，不触发上传或自动重复补发',
   await assert.rejects(view.resume({action: 'resendMessage', hash: 'sample', id: 7}), /failed/)
   assert.equal(view.busy.value, false)
   assert.equal(calls, 1)
+})
+
+test('逐集进度变更起点需预览，确认范围与勾选历史不触发下载', async () => {
+  const requests = []
+  const screen = await setup('EpisodeProgress', {}, {episodeProgress: async req => {
+    requests.push(req)
+    return {data: {range: req.range ?? {start: 1, aired: 0, deferred: []}, review: true,
+      revision: String(requests.length), rows: [{status: 'REVIEW'}, {status: 'WAIT'}, {status: 'SKIP'}]}}
+  }})
+  await screen.show({id: 'late'})
+  screen.start.value = 7
+  screen.delayed.value = '10、11'
+  await screen.act('CONFIRM')
+  assert.equal(requests.length, 1)
+  await screen.preview()
+  assert.equal(requests[1].range.start, 7)
+  assert.deepEqual([...requests[1].range.deferred], [10, 11])
+  screen.check(7, true)
+  screen.check(9, true)
+  await screen.act('RUN')
+  await screen.act('CONFIRM')
+  assert.deepEqual(requests.map(r => r.action), ['PREVIEW', 'PREVIEW', 'CONFIRM'])
+  assert.deepEqual([...requests[2].history], [7, 9])
+  assert.equal(requests[2].revision, '2')
+  assert.equal(Object.fromEntries(screen.totals.value)['缺集'], 1)
+})
+
+test('仅重试上传携带集号和预览版本，手动暂停拦截投递', async () => {
+  const requests = []
+  const screen = await setup('EpisodeProgress', {}, {episodeProgress: async req => {
+    requests.push(req)
+    return {data: {range: {start: 1, aired: 0, deferred: []}, rows: [], revision: 'rev',
+      ended: true, excluded: 2, paused: requests.length > 1}}
+  }})
+  await screen.show({id: 'orbit'})
+  assert.equal(screen.outcome.value, '按设置结束，跳过 2 集')
+  await screen.act('UPLOAD', 3)
+  await screen.act('DOWNLOAD', 4)
+  assert.deepEqual(requests.map(r => r.action), ['PREVIEW', 'UPLOAD'])
+  assert.equal(requests[1].number, 3)
+  assert.equal(requests[1].revision, 'rev')
+})
+
+test('特殊集与正片分开，选择 SP 不会把同号正片整集禁下', async () => {
+  const ani = {id: 'demo', episodeBans: []}
+  const rows = [{episode: 1, logicalEpisode: 1, sourceEpisode: 1, infoHash: 'a'.repeat(40)},
+    {episode: 1, logicalEpisode: 1, sourceEpisode: 1, infoHash: 'b'.repeat(40), episodeType: 'SP'}]
+  const view = await preview(ani, async () => ({data: {items: rows, omitList: [1]}}))
+  await view.show()
+  view.toggleAll(true)
+  assert.equal(view.episodes.value.size, 2)
+  await view.changeRules('EPISODE', 'BAN')
+  assert.equal(ani.episodeBans.length, 0)
+  assert.match(view.error.value, /按种子/)
+  view.status.value = '待补集'
+  assert.equal(view.showItems.value.length, 1)
 })

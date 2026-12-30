@@ -44,18 +44,8 @@
         <el-switch v-model:model-value="props.config.autoDisabled"/>
         <br>
         <el-text class="mx-1" size="small">
-          根据 Bangumi 获取总集数 当所有集数都已下载时自动禁用该订阅
+          逐集核对下载完成或上传回执。整集禁下按设置跳过，自动停订不搬移文件。
         </el-text>
-        <div>
-          <el-checkbox v-model="props.config['completed']"
-                       :disabled="!props.config['verifyExpirationTime'] || !props.config.autoDisabled"
-                       label="订阅完结迁移"/>
-        </div>
-        <div>
-          <el-input v-model="props.config['completedPathTemplate']"
-                    :disabled="!props.config.autoDisabled || !props.config['completed']"/>
-        </div>
-        <AfdianPrompt :config="props.config" name="订阅完结迁移"/>
       </div>
     </el-form-item>
     <el-form-item label="自动更新总集数">
@@ -169,7 +159,7 @@
 
 <script setup>
 import {ElText} from "element-plus";
-import AfdianPrompt from "@/other/AfdianPrompt.vue";
+
 
 let props = defineProps(['config'])
 

@@ -1,4 +1,5 @@
 <template>
+  <EpisodeProgress ref="progress"/>
   <ImportAni ref="importAniRef" @callback="getList"/>
   <Del ref="refDel" @callback="reLoadList"/>
   <el-dialog v-model="dialogVisible" center title="管理">
@@ -125,12 +126,10 @@
             </el-text>
           </template>
         </el-table-column>
-        <el-table-column label="进度" width="100">
-          <template #default="it">
-            <el-tag type="warning">
-              {{ searchList[it.$index]['currentEpisodeNumber'] }} /
-              {{ searchList[it.$index]['totalEpisodeNumber'] ? searchList[it.$index]['totalEpisodeNumber'] : '*' }}
-            </el-tag>
+        <el-table-column label="逐集进度" width="315">
+          <template #default="{row}">
+            <el-button link type="primary" @click="progress.show(row)">{{ row.progressLabel || '查看进度' }}</el-button>
+            <div><el-text size="small">{{ row.progressSummary }}</el-text></div>
           </template>
         </el-table-column>
         <el-table-column label="类型" width="100">
@@ -158,6 +157,8 @@
   </el-dialog>
 </template>
 <script setup>
+import EpisodeProgress from "./EpisodeProgress.vue"
+const progress = ref()
 import {ref} from "vue";
 import {ElMessage} from "element-plus";
 import Del from "./Del.vue";

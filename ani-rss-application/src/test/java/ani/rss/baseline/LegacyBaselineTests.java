@@ -9,6 +9,8 @@ import ani.rss.entity.Config;
 import ani.rss.entity.Item;
 import ani.rss.entity.TorrentsInfo;
 import ani.rss.service.DownloadService;
+import ani.rss.service.EpisodePlan;
+import java.util.Set;
 import ani.rss.service.RssSchedule;
 import ani.rss.service.PreviewService.Source;
 import ani.rss.state.DownloadJournal;
@@ -94,6 +96,16 @@ class LegacyBaselineTests {
         }
         series = AniUtil.ANI_LIST.get(0).setEnable(true);
         TorrentUtil.DOWNLOAD = new qBittorrent(downloads);
+        confirmRange(series);
+    }
+
+    private void confirmRange(Ani ani) {
+        try {
+            var view = downloads.progress(new DownloadService.Operation(ani.getId(), "PREVIEW", null, null, null, null));
+            downloads.progress(new DownloadService.Operation(ani.getId(), "CONFIRM", view.range(), view.revision(), null, null));
+        } catch (java.sql.SQLException e) {
+            throw new AssertionError(e);
+        }
     }
 
     @AfterEach
@@ -276,6 +288,7 @@ class LegacyBaselineTests {
         CONFIG.setSkip5(true).setRssSleepMinutes(30);
         series.setStandbyRssList(List.of(series.getStandbyRssList().get(0)))
                 .setCustomRssScheduleEnable(true).setRssScheduleWeeks(List.of(1)).setRssScheduleTime("23:32");
+        confirmRange(series);
     }
 
     @Test
@@ -345,9 +358,10 @@ class LegacyBaselineTests {
         CONFIG.setSkip5(true);
         series.getNotDownload().clear();
         series.getStandbyRssList().get(1).setOffset(1);
+        confirmRange(series);
         String main = "3fb6ba0cff9ed82a689347f8d604f6dc63434fb6";
         String alternate = "6f6cf820d1c8ecaa097eea7a0a9858af74b15494";
-        local.onAdd = () -> local.torrents = receipt(new Item().setInfoHash(local.calls().get(ADD) == 1 ? main : alternate));
+        local.onAdd = () -> local.torrents = receipt(new Item().setInfoHash(local.timeline.get(local.timeline.size() - 1).body().contains(main) ? main : alternate));
         var result = check(SUNDAY, true);
         assertEquals(3, result.candidates().size());
         assertEquals(2, result.addedCount());
@@ -426,7 +440,7 @@ class LegacyBaselineTests {
         var result = downloads.downloadAni(new RssSchedule.Request(series, true), () -> true);
         assertEquals(3, result.candidates().size());
         assertEquals(0, result.addedCount());
-        assertEquals(Map.of("POST /api/v2/auth/login", 1, INFO, 1,
+        assertEquals(Map.of("POST /api/v2/auth/login", 1,
                 "GET /rss/main", 1, "GET /rss/mirror", 1, "GET /rss/alternate", 1), local.calls());
         assertTrue(ItemsUtil.episodeMarkerNumbers(series).isEmpty());
     }
@@ -460,7 +474,7 @@ class LegacyBaselineTests {
         assertFalse(Files.exists(Path.of(downloads.getDownloadPath(series))));
         var torrent = new TorrentFile(TorrentUtil.getTorrent(series, first));
         assertEquals(first.getInfoHash(), torrent.getHexHash().toLowerCase());
-        assertEquals(Map.of("POST /api/v2/auth/login", 1, INFO, 5, ADD, 1,
+        assertEquals(Map.of("POST /api/v2/auth/login", 1, INFO, 4, ADD, 1,
                 "GET /rss/main", 2, "GET /rss/mirror", 1, "GET /rss/alternate", 1, "GET /main/" + first.getInfoHash() + ".torrent", 1), local.calls());
     }
 
@@ -798,7 +812,10 @@ class LegacyBaselineTests {
         Ani late = AniUtil.ANI_LIST.get(2);
         assertTrue(late.getDownloadNew());
         assertEquals(List.of(7, 9), List.copyOf(ItemsUtil.episodeMarkerNumbers(late)));
-        assertEquals(List.of(8), ItemsUtil.omitList(late));
+        var plan = ani.rss.service.EpisodePlan.read(late, downloads,
+                new ani.rss.service.EpisodePlan.Range(7, 0, java.util.Set.of()), SUNDAY);
+        assertEquals(List.of(8d), plan.view().rows().stream().filter(r -> r.status().name().equals("WAIT"))
+                .map(ani.rss.service.EpisodePlan.Row::number).toList());
         Item last = ItemsUtil.getItems(late).get(0);
         Path cached = TorrentUtil.getTorrent(late, last).toPath();
         assertEquals(-1, Files.mismatch(FIXTURES.resolve(temp.relativize(cached)), cached));
@@ -818,5 +835,288 @@ class LegacyBaselineTests {
 
     private String probe(String route) {
         return HttpReq.post(local.base + route.substring("POST ".length())).body("{}").thenFunction(HttpResponse::body);
+    }
+    private EpisodePlan.View inspect(EpisodePlan.Range range) throws Exception {
+        return downloads.progress(new DownloadService.Operation(series.getId(), "PREVIEW", range, null, null, null));
+    }
+
+    private EpisodePlan.View action(EpisodePlan.View view, String action, Double number, Double... history) throws Exception {
+        return downloads.progress(new DownloadService.Operation(series.getId(), action, view.range(),
+                view.revision(), Set.of(history), number));
+    }
+
+    private EpisodePlan.Row episode(EpisodePlan.View view, double number) {
+        return view.rows().stream().filter(r -> r.type().equals("TV") && r.number() == number).findFirst().orElseThrow();
+    }
+
+    private static String feed(int n, String hash) {
+        return "<rss><channel><item><title>Orbit - " + n + "</title><enclosure url=\"magnet:?xt=urn:btih:"
+                + hash + "\"/></item></channel></rss>";
+    }
+
+    private void stagePair(boolean ban) throws Exception {
+        series.setDownloadNew(true).setNotDownload(List.of()).setTotalEpisodeNumber(6)
+                .setStandbyRssList(List.of(series.getStandbyRssList().get(0)));
+        if (ban) series.setEpisodeBans(List.of(3d));
+        action(inspect(new EpisodePlan.Range(1, 4, Set.of())), "CONFIRM", null, 1d, 2d, 4d);
+        local.script("GET /rss/main", feed(32, "a".repeat(40)), EMPTY);
+        local.script("GET /rss/mirror", feed(3, "b".repeat(40)), EMPTY);
+        local.onAdd = () -> {
+            String body = local.timeline.get(local.timeline.size() - 1).body();
+            String hash = body.contains("a".repeat(40)) ? "a".repeat(40) : "b".repeat(40);
+            local.torrents = receipt(new Item().setInfoHash(hash));
+        };
+    }
+
+    @Test void mainFiveBackupThreeSameRoundNoSix() throws Exception {
+        stagePair(false);
+        assertEquals(2, check(SUNDAY, true).addedCount());
+        assertEquals(List.of(5d, 3d), DownloadJournal.store().submissions(series.getId()).stream()
+                .map(StateStore.Submission::logicalEpisode).toList());
+        assertEquals("DEFERRED", episode(inspect(null), 6).status().name());
+        assertEquals(0, check(SUNDAY + 1, true).addedCount());
+        assertEquals(2, local.calls().get(ADD));
+        assertFalse(local.calls().containsKey(COPY));
+    }
+
+    @Test void manualAndRolledCacheObeyBansAndResumeAfterAllow() throws Exception {
+        stagePair(true);
+        assertEquals(1, check(SUNDAY, true).addedCount());
+        var banned = inspect(null);
+        assertEquals("SKIP", episode(banned, 3).status().name());
+        assertThrows(IllegalArgumentException.class, () -> action(banned, "DOWNLOAD", 3d));
+        update(0, episode(3, Action.ALLOW));
+        assertThrows(IllegalArgumentException.class, () -> action(banned, "DOWNLOAD", 3d));
+        var allowed = inspect(null);
+        assertTrue(episode(allowed, 3).selectable());
+        assertEquals(1, check(SUNDAY + 1, true).addedCount());
+        assertThrows(IllegalArgumentException.class, () -> action(allowed, "DOWNLOAD", 3d));
+        assertEquals(2, local.calls().get(ADD));
+        assertEquals(5, inspect(null).high());
+    }
+
+    @Test void lateFirstReviewAndHistorySurviveReload() throws Exception {
+        series = AniUtil.ANI_LIST.get(2).setEnable(true);
+        var range = new EpisodePlan.Range(7, 0, Set.of());
+        local.script("GET /rss/late", feed(8, "c".repeat(40)), EMPTY);
+        assertEquals(0, check(SUNDAY, true).addedCount());
+        var before = inspect(range);
+        assertTrue(before.review());
+        assertEquals(9, before.high());
+        assertEquals("REVIEW", episode(before, 7).status().name());
+        assertEquals("DOWNLOAD", episode(before, 8).status().name());
+        assertEquals("REVIEW", episode(before, 9).status().name());
+        assertFalse(local.calls().containsKey(INFO));
+        action(before, "CONFIRM", null, 7d, 9d);
+        AniUtil.load();
+        series = AniUtil.ANI_LIST.get(2);
+        assertEquals(7, inspect(null).range().start());
+        assertEquals("HISTORY", episode(inspect(null), 9).status().name());
+        assertTrue(new ani.rss.state.CleanupJournal(DownloadJournal.store()).files().isEmpty());
+        local.onAdd = () -> local.torrents = receipt(new Item().setInfoHash("c".repeat(40)));
+        var ready = inspect(null);
+        action(ready, "DOWNLOAD", 8d);
+        assertThrows(IllegalArgumentException.class, () -> action(ready, "DOWNLOAD", 8d));
+        assertEquals(0, check(SUNDAY + 1, true).addedCount());
+        assertEquals(1, local.calls().get(ADD));
+        assertFalse(local.calls().containsKey(COPY));
+        assertFalse(local.calls().containsKey(QUERY));
+    }
+
+    @Test void twoThroughThirteenCannotCompleteOneThroughTwelve() throws Exception {
+        series.setTotalEpisodeNumber(12).setNotDownload(List.of());
+        var folder = TorrentUtil.getTorrentDir(series).toPath();
+        for (int i = 2; i <= 13; i++) Files.createFile(folder.resolve("S02E%02d.episode".formatted(i)));
+        var plan = inspect(null);
+        assertEquals(12, plan.high());
+        assertEquals("WAIT", episode(plan, 1).status().name());
+        assertEquals("OUTSIDE", episode(plan, 13).status().name());
+        var after = action(plan, "CONFIRM", null, 2d,3d,4d,5d,6d,7d,8d,9d,10d,11d,12d);
+        assertFalse(after.ended());
+        assertTrue(action(after, "CONFIRM", null, 1d).ended());
+        assertTrue(local.calls().isEmpty());
+    }
+
+    @Test void finalEpisodeAndTotalCorrectionsNeverTriggerArchive() throws Exception {
+        series.setNotDownload(List.of()).setTotalEpisodeNumber(12);
+        CONFIG.setAutoDisabled(true);
+        var initial = inspect(new EpisodePlan.Range(1, 11, Set.of()));
+        assertTrue(initial.review());
+        assertEquals("DEFERRED", episode(initial, 12).status().name());
+        var eleven = action(initial, "CONFIRM", null, 1d,2d,3d,4d,5d,6d,7d,8d,9d,10d,11d);
+        assertFalse(eleven.ended());
+        assertFalse(inspect(new EpisodePlan.Range(1, 12, Set.of(12))).ended());
+        var released = inspect(new EpisodePlan.Range(1, 12, Set.of()));
+        assertEquals("WAIT", episode(released, 12).status().name());
+        var full = action(released, "CONFIRM", null, 12d);
+        assertTrue(full.stopped());
+        assertEquals("SKIPPED", check(SUNDAY, true).status());
+        series.setTotalEpisodeNumber(13);
+        assertFalse(inspect(null).ended());
+        series.setTotalEpisodeNumber(10);
+        assertTrue(inspect(null).review());
+        series.setTotalEpisodeNumber(0);
+        assertFalse(inspect(null).ended());
+        assertTrue(local.calls().isEmpty());
+    }
+
+    @Test void wholeSkipEndsBySettingsButTorrentSkipDoesNot() throws Exception {
+        series.setTotalEpisodeNumber(1);
+        CONFIG.setAutoDisabled(true).setSkip5(true);
+        confirmRange(series);
+        assertEquals(1, inspect(null).excluded());
+        assertTrue(inspect(null).stopped());
+        update(0, episode(1, Action.ALLOW));
+        assertFalse(inspect(null).ended());
+        var rows = rows(preview(series, null));
+        update(1, torrent(rows.get(0), Action.BAN), torrent(rows.get(2), Action.BAN));
+        check(SUNDAY, true);
+        assertEquals("SKIP", episode(inspect(null), 1).status().name());
+        assertFalse(inspect(null).ended());
+        series.setEnable(false);
+        update(2, torrent(rows.get(2), Action.ALLOW));
+        var paused = inspect(null);
+        assertTrue(paused.paused());
+        assertThrows(IllegalArgumentException.class, () -> action(paused, "DOWNLOAD", 1d));
+        assertFalse(local.calls().containsKey(ADD));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"BOTH","RENAME","EPISODE"})
+    void scopeAndSpecialsRemainIndependent(String scope) throws Exception {
+        series.setOffsetScope(scope).setExclude(List.of()).setNotDownload(List.of()).setTracking(null);
+        String extra = "<item><title>Orbit - 28 SP</title><enclosure url=\"magnet:?xt=urn:btih:" + "a".repeat(40)
+                + "\"/></item><item><title>Orbit OVA 12</title><enclosure url=\"magnet:?xt=urn:btih:" + "b".repeat(40)
+                + "\"/></item><item><title>Orbit 01-12 合集</title><enclosure url=\"magnet:?xt=urn:btih:" + "c".repeat(40)
+                + "\"/></item>";
+        String xml = Files.readString(FIXTURES.resolve("main.xml")).replace(ORIGIN, local.base);
+        local.script("GET /rss/main", xml.replace("</channel>", extra + "</channel>"));
+        var result = check(SUNDAY, true);
+        assertEquals(0, result.addedCount());
+        var one = result.candidates().stream().filter(i -> i.getMaster() && i.getEpisodeType() == null
+                && i.getLogicalEpisode() == 1).findFirst().orElseThrow();
+        assertEquals(scope.equals("EPISODE") ? 28d : 1d, one.getEpisode());
+        assertEquals(scope.equals("RENAME") ? 28d : 1d, one.getMarkerEpisode());
+        var plan = inspect(null);
+        assertEquals(1, plan.high());
+        assertEquals(1, plan.rows().stream().filter(r -> r.type().equals("TV") && r.number() == 1).count());
+        assertEquals("DEFERRED", episode(plan, 12).status().name());
+        assertNotNull(episode(plan, 12.5));
+        for (String kind : List.of("SP","OVA","PACK"))
+            assertTrue(plan.rows().stream().anyMatch(r -> kind.equals(r.type())), kind);
+        assertFalse(local.calls().containsKey(ADD));
+    }
+
+    @Test void rejectedDownloadOverridesMarkerButDelayedAndIsolatedReleasesWait() throws Exception {
+        series.setNotDownload(List.of()).setTotalEpisodeNumber(0).setStandbyRssList(List.of());
+        confirmRange(series);
+        local.addResponse = "Fails.";
+        local.script("GET /rss/main", feed(28,"c".repeat(40)), feed(999,"d".repeat(40)),
+                feed(29,"e".repeat(40)).replace("Orbit -", "Orbit 先行 -"));
+        assertEquals(1, check(SUNDAY, true).notAddedCount());
+        Files.createFile(TorrentUtil.getTorrentDir(series).toPath().resolve("S02E01.episode"));
+        local.addResponse = "Ok.";
+        local.onAdd = () -> local.torrents = receipt(new Item().setInfoHash("c".repeat(40)));
+        assertEquals(1, check(SUNDAY + 1, true).addedCount());
+        check(SUNDAY + 2, true);
+        assertEquals(1, inspect(null).high());
+        assertEquals("DEFERRED", episode(inspect(null), 2).status().name());
+        assertEquals(2, local.calls().get(ADD));
+    }
+
+    @Test void sixGapsRequireExactPreviewAndTwoAdmissionsAtMost() throws Exception {
+        series.setNotDownload(List.of()).setStandbyRssList(List.of()).setTotalEpisodeNumber(7);
+        confirmRange(series);
+        StringBuilder xml = new StringBuilder("<rss><channel>");
+        for (int n = 1; n <= 6; n++) {
+            xml.append(feed(27 + n, Integer.toString(n).repeat(40))
+                    .replace("<rss><channel>", "").replace("</channel></rss>", ""));
+        }
+        local.script("GET /rss/main", xml.append("</channel></rss>").toString(), EMPTY);
+        assertEquals(0, check(SUNDAY, true).addedCount());
+        var large = inspect(null);
+        assertTrue(large.review());
+        assertThrows(IllegalArgumentException.class, () -> action(large, "RUN", null));
+        assertFalse(local.calls().containsKey(INFO));
+        var approved = action(large, "CONFIRM", null);
+        assertFalse(approved.review());
+        local.onAdd = () -> local.torrents = receipt(new Item().setInfoHash(
+                (local.calls().get(ADD) == 1 ? "6" : "1").repeat(40)));
+        assertEquals(2, check(SUNDAY + 1, true).addedCount());
+        assertEquals(2, local.calls().get(ADD));
+        assertEquals("DEFERRED", episode(inspect(null), 7).status().name());
+    }
+
+    @Test void progressUsesLastQbSnapshotWithoutLoginAndHidesCachedLinks() throws Exception {
+        CONFIG.setSkip5(true);
+        series.setNotDownload(List.of()).setTracking(null);
+        check(SUNDAY, true);
+        assertTrue(TorrentUtil.DOWNLOAD.login(true, CONFIG));
+        local.torrents = receipt(new Item().setInfoHash("3fb6ba0cff9ed82a689347f8d604f6dc63434fb6"));
+        TorrentUtil.getTorrentsInfos();
+        var before = local.calls();
+        var row = episode(inspect(null), 1);
+        assertEquals(EpisodePlan.Status.ACTIVE, row.status());
+        assertFalse(row.selectable());
+        var controller = new AniController();
+        ReflectionTestUtils.setField(controller, "downloadService", downloads);
+        var list = controller.listAni().getData();
+        assertTrue(list.stream().allMatch(a -> a.has("progressSummary") && !a.has("tracking")));
+        assertEquals(before, local.calls());
+    }
+
+    @Test void feedAndManualGapShareAdmissionLock() throws Exception {
+        stagePair(true);
+        assertEquals(1, check(SUNDAY, true).addedCount());
+        update(0, episode(3, Action.ALLOW));
+        var preview = inspect(null);
+        var reached = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var timer = CompletableFuture.supplyAsync(() -> {
+            try (var config = mockStatic(ConfigUtil.class, CALLS_REAL_METHODS)) {
+                config.when(ConfigUtil::getConfigDir).thenReturn(temp.toFile());
+                return downloads.downloadAni(new RssSchedule.Request(series, true), () -> {
+                    reached.countDown();
+                    try { assertTrue(resume.await(10, TimeUnit.SECONDS)); }
+                    catch (InterruptedException e) { throw new AssertionError(e); }
+                    return true;
+                });
+            }
+        });
+        assertTrue(reached.await(10, TimeUnit.SECONDS));
+        resume.countDown();
+        assertThrows(IllegalArgumentException.class, () -> action(preview, "DOWNLOAD", 3d));
+        assertEquals(1, timer.get(10, TimeUnit.SECONDS).addedCount());
+        assertEquals(2, local.calls().get(ADD));
+        assertEquals(1, DownloadJournal.store().submissions(series.getId()).stream()
+                .filter(d -> d.logicalEpisode() == 3).count());
+    }
+
+    @Test void cachedFeedCannotOverrideFiltersOrScopeChange() throws Exception {
+        stagePair(true);
+        check(SUNDAY, true);
+        update(0, episode(3, Action.ALLOW));
+        var old = inspect(null);
+        assertTrue(episode(old, 3).selectable());
+        CONFIG.setStandbyRss(false);
+        assertFalse(episode(inspect(null), 3).selectable());
+        CONFIG.setStandbyRss(true);
+        series.setExclude(List.of("Orbit"));
+        assertThrows(IllegalArgumentException.class, () -> action(old, "DOWNLOAD", 3d));
+        assertEquals(0, check(SUNDAY + 1, true).addedCount());
+        series.setOffsetScope("EPISODE");
+        assertTrue(inspect(null).review());
+        assertEquals(1, local.calls().get(ADD));
+    }
+
+    @Test void newSubscriptionWithKnownTotalCanStartOnEpisodeOne() throws Exception {
+        CONFIG.setSkip5(true);
+        series.setNotDownload(List.of()).setTracking(new ani.rss.entity.EpisodeTracking()
+                .setFirstFeed(true).setSeason(2)).setTotalEpisodeNumber(12);
+        local.onAdd = () -> local.torrents = receipt(new Item().setInfoHash("3fb6ba0cff9ed82a689347f8d604f6dc63434fb6"));
+        assertEquals(1, check(SUNDAY, true).addedCount());
+        assertEquals(1, inspect(null).high());
+        assertFalse(inspect(null).review());
+        assertEquals(EpisodePlan.Status.DEFERRED, episode(inspect(null), 12).status());
     }
 }

@@ -330,31 +330,7 @@ public final class StateStore {
 
     /** One read-only snapshot. Absence of a receipt is never a successful upload. */
     public Map<PreviewKey, Evidence> preview(String subscription, int season, String kind) throws SQLException {
-        Map<PreviewKey, Evidence> result = new HashMap<>();
-        String sql = """
-                SELECT e.logical_no, lower(c.info_hash), d.status,
-                       count(f.id), count(u.id), count(u.receipt) FILTER (WHERE u.status='SUCCEEDED'),
-                       max(u.status IN ('UNKNOWN','INTENT')), max(u.status='CANCELLED'), max(u.error_kind='COPY_FAILED')
-                FROM episode e JOIN candidate c ON c.episode_id=e.id
-                JOIN work d ON d.candidate_id=c.id AND d.kind='DOWNLOAD'
-                LEFT JOIN media_file f ON f.download_id=d.id
-                LEFT JOIN work u ON u.file_id=f.id AND u.kind='COPY'
-                WHERE e.subscription_id=? AND e.season=? AND e.kind=? AND c.info_hash IS NOT NULL
-                GROUP BY d.id ORDER BY d.id
-                """;
-        try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + file.toUri() + "?mode=ro");
-             PreparedStatement stmt = prepare(db, sql, subscription, season, kind);
-             ResultSet rows = stmt.executeQuery()) {
-            while (rows.next()) {
-                int files = rows.getInt(4), copies = rows.getInt(5), receipts = rows.getInt(6);
-                String upload = copies == 0 ? "NONE" : receipts == files ? "SUCCEEDED"
-                        : rows.getBoolean(9) ? "FAILED" : rows.getBoolean(7) ? "UNKNOWN" : receipts > 0 ? "PARTIAL"
-                        : rows.getBoolean(8) ? "CANCELLED" : "PENDING";
-                result.put(new PreviewKey(rows.getDouble(1), rows.getString(2)),
-                        new Evidence(rows.getString(3), upload));
-            }
-        }
-        return result;
+        return EpisodeSnapshot.read(this, subscription, season, kind).evidence();
     }
 
     public long episode(String subscription, int season, String kind, BigDecimal logical) throws SQLException {

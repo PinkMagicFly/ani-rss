@@ -1,6 +1,7 @@
 package ani.rss.service;
 
 import ani.rss.state.Activity;
+import ani.rss.state.DownloadRules;
 import ani.rss.state.SubscriptionRules;
 import ani.rss.state.DownloadJournal;
 import ani.rss.state.DeliveryJournal;
@@ -11,7 +12,6 @@ import ani.rss.enums.NotificationStatusEnum;
 import ani.rss.enums.StringEnum;
 import ani.rss.enums.TorrentsTags;
 import ani.rss.util.other.*;
-import cn.hutool.core.date.DateField;
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.lang.Opt;
@@ -85,6 +85,14 @@ public class DownloadService {
                 snapshot = ObjectUtil.clone(ani);
             }
 
+            boolean stopEnabled = Boolean.TRUE.equals(ConfigUtil.CONFIG.getAutoDisabled())
+                    && Objects.requireNonNullElse(snapshot.getTotalEpisodeNumber(), 0) > 0;
+            EpisodePlan.Local local = stopEnabled ? EpisodePlan.snapshot(snapshot, this) : null;
+            if (stopEnabled && new EpisodePlan(snapshot, local, null, clock.millis()).view().stopped()) {
+                ani.setCompletionCheck(clock.millis() + RssSchedule.interval(ConfigUtil.CONFIG));
+                return new DownloadAniResult(List.of(), 0, 0, null);
+            }
+            ani.setCompletionCheck(0);
             List<SourceResult> results = new ArrayList<>();
             for (var source : due) {
                 synchronized (AniUtil.class) {
@@ -96,8 +104,9 @@ public class DownloadService {
 
             Delivery delivery = new Delivery();
             try {
-                if (results.stream().anyMatch(s -> !s.items().isEmpty()) && active(ani)) {
-                    deliver(ani, results, delivery, login);
+                if (results.stream().anyMatch(s -> s.check().error() == null) && active(ani)) {
+                    if (local == null) local = EpisodePlan.snapshot(snapshot, this);
+                    planRound(ani, snapshot, local, results, delivery, login);
                 }
             } catch (RuntimeException failure) {
                 delivery.error = "DELIVERY";
@@ -171,145 +180,205 @@ public class DownloadService {
         final Map<String, Integer> notAdded = new HashMap<>();
         String error;
         final Map<String, Integer> additions = new HashMap<>();
-        final Set<Double> episodes = new HashSet<>();
         final Set<String> hashes = new HashSet<>();
     }
 
-    // Keep the global download limit consistent across subscriptions while RSS requests run independently.
-    private synchronized void deliver(Ani ani, List<SourceResult> results, Delivery delivery, BooleanSupplier login) {
-        if (!"qBittorrent".equals(ConfigUtil.CONFIG.getDownloadToolType()) || !login.getAsBoolean()) {
-            delivery.error = "QB_UNAVAILABLE";
-            return;
-        }
-        List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
-        DownloadJournal.reconcile(ani, torrentsInfos);
-        delivery.count = torrentsInfos.stream().filter(it -> it.getState() == null || !EnumSet.of(
-                TorrentsInfo.State.queuedUP, TorrentsInfo.State.uploading, TorrentsInfo.State.stalledUP,
-                TorrentsInfo.State.pausedUP, TorrentsInfo.State.stoppedUP).contains(it.getState())).count();
+    public record Operation(String id, String action, EpisodePlan.Range range, String revision,
+                            Set<Double> history, Double number) {}
 
-        String savePath = getDownloadPath(ani);
-        List<Item> checked = new ArrayList<>();
-        for (SourceResult source : results) {
-            if (source.items().isEmpty()) continue;
-            checked.addAll(source.items());
-            refreshAniSubgroup(ani, source.items());
-            downloadSource(ani, source.items(), torrentsInfos, delivery, savePath);
-        }
-        if (delivery.added > 0) {
-            ani.setCurrentEpisodeNumber(ItemsUtil.currentEpisodeNumber(ani));
-            ani.setLastDownloadTime(clock.millis());
-        }
-        ItemsUtil.omit(ani, checked);
-    }
-
-    private void downloadSource(Ani ani, List<Item> items, List<TorrentsInfo> torrentsInfos,
-                                Delivery delivery, String savePath) {
-        Config config = ConfigUtil.CONFIG;
-        Integer downloadCount = config.getDownloadCount();
-        Integer delayedDownload = config.getDelayedDownload();
-        Boolean downloadNew = ani.getDownloadNew();
-
-        List<Item> eligible = items.stream().filter(item -> DownloadJournal.permits(ani, item, true)).toList();
-        ItemsUtil.procrastinating(ani, eligible);
-        for (Item item : ItemsUtil.preferMandarinItems(eligible)) {
-            if (TorrentUtil.hasEpisodeMarker(ani, item) || !DownloadJournal.permits(ani, item, true)) continue;
-            String reName = item.getReName();
-            String hash = item.getInfoHash();
-            double logical = SubscriptionRules.logical(item);
-            if (delivery.episodes.contains(logical) || delivery.hashes.contains(hash)) continue;
-
-            if (downloadNew) {
-                Item newItem = items.get(items.size() - 1);
-
-                Date pubDate = item.getPubDate();
-                Date newPubDate = newItem.getPubDate();
-                if (Objects.nonNull(pubDate) && Objects.nonNull(newPubDate)) {
-                    String pubDateFormat = DateUtil.format(pubDate, "yyyy-MM-dd");
-                    String newPubDateFormat = DateUtil.format(newPubDate, "yyyy-MM-dd");
-                    if (!pubDateFormat.equals(newPubDateFormat)) {
-                        continue;
+    public EpisodePlan.View progress(Operation op) throws SQLException {
+        Ani live = DownloadRules.current(op.id());
+        synchronized (live) {
+            Ani snapshot;
+            synchronized (AniUtil.class) {
+                snapshot = ObjectUtil.clone(live);
+            }
+            boolean confirm = "CONFIRM".equals(op.action());
+            boolean preview = "PREVIEW".equals(op.action());
+            var plan = EpisodePlan.read(snapshot, this, confirm || preview ? op.range() : null, clock.millis());
+            if (preview) return plan.view();
+            if (!plan.view().revision().equals(op.revision())) throw new IllegalArgumentException("记录有变化，请重新预览");
+            synchronized (AniUtil.class) {
+                if (DownloadRules.current(op.id()) != live || !sameSettings(snapshot, live))
+                    throw new IllegalArgumentException("订阅有变化，请重新预览");
+                if (confirm) {
+                    var old = live.getTracking();
+                    live.setCompletionCheck(0).setTracking(plan.confirmed(Objects.requireNonNullElse(op.history(), Set.of())));
+                    try {
+                        AniUtil.sync();
+                    } catch (RuntimeException failure) {
+                        live.setTracking(old);
+                        throw failure;
                     }
-                } else if (!item.getEpisode().equals(newItem.getEpisode())) {
-                    continue;
                 }
             }
+            if (!confirm) {
+                if (!active(live) || plan.view().review()) throw new IllegalArgumentException("订阅暂停或范围未确认");
+                if ("UPLOAD".equals(op.action())) {
+                    var row = regular(plan, op.number());
+                    if (!row.retry() || upload(plan, row, true) == 0) throw new IllegalArgumentException("没有可安全重试的上传");
+                } else if ("DOWNLOAD".equals(op.action()) || "RUN".equals(op.action())) {
+                    Double number = "DOWNLOAD".equals(op.action()) ? op.number() : null;
+                    if ("DOWNLOAD".equals(op.action()) && !regular(plan, number).selectable())
+                        throw new IllegalArgumentException("该集已跳过或没有可补资源");
+                    Delivery delivery = new Delivery();
+                    deliver(live, plan, delivery, TorrentUtil::login, number);
+                    if (delivery.error != null || !delivery.notAdded.isEmpty())
+                        throw new IllegalStateException("下载未确认，请检查下载器及任务记录");
+                    if (number != null && delivery.added == 0)
+                        throw new IllegalStateException("未新增下载，请检查已有任务、延迟或资源限制");
+                    if (delivery.added > 0) synchronized (AniUtil.class) { AniUtil.sync(); }
+                } else throw new IllegalArgumentException("未知操作");
+            }
+            synchronized (AniUtil.class) {
+                snapshot = ObjectUtil.clone(DownloadRules.current(op.id()));
+            }
+            return EpisodePlan.read(snapshot, this, null, clock.millis()).view();
+        }
+    }
 
-            Date pubDate = item.getPubDate();
-            if (Objects.nonNull(pubDate) && delayedDownload > 0) {
-                Date now = DateUtil.offset(new Date(clock.millis()), DateField.MINUTE, -delayedDownload);
-                if (now.getTime() < pubDate.getTime()) {
-                    log.info("延迟下载 {}", safe(reName));
+    private static EpisodePlan.Row regular(EpisodePlan plan, Double number) {
+        return plan.rows.stream().filter(r -> r.type().equals(plan.type) && Objects.equals(r.number(), number))
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("未找到指定集"));
+    }
+
+    private int upload(EpisodePlan plan, EpisodePlan.Row row, boolean retry) throws SQLException {
+        DeliveryJournal journal = new DeliveryJournal(DownloadJournal.store());
+        var attempt = plan.attempts.get(row.number());
+        int changed = 0;
+        if (attempt.files().stream().allMatch(f -> f.copy() == null)) {
+            changed = new DownloadCompletion(this, journal).backfill(plan.ani, attempt);
+        } else if (retry) {
+            for (var file : attempt.files()) {
+                if (!"UNKNOWN".equals(file.status())) continue;
+                if ("COPY_FAILED".equals(file.error())) changed += journal.retryFailed(file.copy(), file.external());
+                else changed += journal.resume(file.external() == null ? "retryUpload" : "continueUpload",
+                        attempt.hash(), file.copy(), clock.millis());
+            }
+        }
+        return changed;
+    }
+
+    private static boolean sameSettings(Ani snapshot, Ani live) {
+        return Objects.equals(snapshot.getFormBatch(), live.getFormBatch())
+                && Objects.equals(snapshot.getRuleRevision(), live.getRuleRevision())
+                && Objects.equals(snapshot.getTotalEpisodeNumber(), live.getTotalEpisodeNumber())
+                && Objects.equals(snapshot.getEnable(), live.getEnable())
+                && Objects.equals(snapshot.getUpload(), live.getUpload())
+                && Objects.equals(snapshot.getDownloadNew(), live.getDownloadNew())
+                && Objects.equals(snapshot.getCustomDownloadPath(), live.getCustomDownloadPath())
+                && Objects.equals(snapshot.getDownloadPath(), live.getDownloadPath())
+                && EpisodePlan.filters(live).equals(EpisodePlan.filters(snapshot));
+    }
+
+    private void planRound(Ani live, Ani snapshot, EpisodePlan.Local local, List<SourceResult> results,
+                           Delivery delivery, BooleanSupplier login) {
+        List<Item> fresh = results.stream().flatMap(s -> s.items().stream()).toList();
+        var tracking = EpisodePlan.state(snapshot);
+        EpisodePlan.remember(snapshot, tracking, fresh);
+        snapshot.setTracking(tracking);
+        EpisodePlan plan = new EpisodePlan(snapshot, local, null, clock.millis());
+        synchronized (AniUtil.class) {
+            if (!active(live) || !sameSettings(snapshot, live)) return;
+            if (!plan.view().review()) {
+                if (plan.view().high() > 0) tracking.setFirstFeed(false).setMapping(EpisodePlan.mapping(snapshot));
+                tracking.setObserved(plan.view().high()).setPreviousTotal(plan.total);
+                tracking.setApproved(plan.gaps.stream().filter(tracking.getApproved()::contains)
+                        .collect(java.util.stream.Collectors.toSet()));
+            }
+            live.setTracking(tracking);
+        }
+        if (plan.view().review()) return;
+        ItemsUtil.procrastinating(snapshot, fresh.stream().filter(i -> DownloadJournal.permits(snapshot, i, true)).toList());
+        deliver(live, plan, delivery, login, null);
+        ItemsUtil.omit(snapshot, plan.rows.stream().filter(r -> r.status() == EpisodePlan.Status.WAIT)
+                .map(r -> (int) r.number()).toList());
+    }
+
+    // One serial admission point for new releases, automatic repair and manual repair.
+    private synchronized void deliver(Ani live, EpisodePlan plan, Delivery delivery, BooleanSupplier login, Double only) {
+        Ani ani = plan.ani;
+        List<EpisodePlan.Row> selected = new ArrayList<>();
+        for (var row : plan.rows) {
+            if (!row.type().equals(plan.type)) continue;
+            if (only != null) {
+                if (only == row.number() && row.selectable()) selected.add(row);
+            } else if (row.status() == EpisodePlan.Status.DOWNLOAD || row.status() == EpisodePlan.Status.UPLOAD
+                    && plan.attempts.get(row.number()).files().stream().allMatch(f -> f.copy() == null)) selected.add(row);
+        }
+        // Prefer this week's release before filling older gaps.
+        selected.sort(Comparator.comparing(r -> r.number() != plan.view().high()));
+        List<TorrentsInfo> torrents = null;
+        String path = null;
+        int budget = 2;
+        for (var row : selected) {
+            if (budget == 0 || !active(live) || !sameSettings(ani, live)) break;
+            if (row.status() == EpisodePlan.Status.UPLOAD) {
+                try {
+                    if (upload(plan, row, false) > 0) budget--;
+                } catch (SQLException | RuntimeException failure) {
+                    log.warn("本地文件补传登记失败，保留原件");
+                }
+                continue;
+            }
+            if (delivery.error != null) continue;
+            if (torrents == null) {
+                if (!"qBittorrent".equals(ConfigUtil.CONFIG.getDownloadToolType()) || !login.getAsBoolean()) {
+                    delivery.error = "QB_UNAVAILABLE";
                     continue;
                 }
+                torrents = TorrentUtil.getTorrentsInfos();
+                DownloadJournal.reconcile(ani, torrents);
+                delivery.count = torrents.stream().filter(it -> it.getState() == null || !EnumSet.of(
+                        TorrentsInfo.State.queuedUP, TorrentsInfo.State.uploading, TorrentsInfo.State.stalledUP,
+                        TorrentsInfo.State.pausedUP, TorrentsInfo.State.stoppedUP).contains(it.getState())).count();
+                path = getDownloadPath(ani);
             }
-
-            if (torrentsInfos
-                    .stream()
-                    .anyMatch(torrentsInfo -> torrentsInfo.getHash().equalsIgnoreCase(hash))) {
-                continue;
-            }
-
-            if (itemDownloaded(ani, item, true)) {
-                continue;
-            }
-
-            if (downloadCount > 0 && delivery.count >= downloadCount) {
-                log.debug("达到同时下载数量限制 {}", downloadCount);
-                continue;
-            }
-
-            File saveTorrent = TorrentUtil.saveTorrent(ani, item);
-
-            if (saveTorrent == null || !saveTorrent.isFile()) {
-                continue;
-            }
-
-            String itemSubgroup = StrUtil.blankToDefault(item.getSubgroup(), "");
-            if (StrUtil.isNotBlank(itemSubgroup) && !"未知字幕组".equals(itemSubgroup)) {
-                ani.setSubgroup(itemSubgroup);
-            }
-
-            if (!active(ani)) return;
-            if (!delivery.hashes.add(item.getInfoHash())) continue;
-            delivery.episodes.add(logical);
-            if (download(ani, item, savePath, saveTorrent)) {
-                delivery.added++;
-                delivery.count++;
-                delivery.additions.merge(item.getSourceId(), 1, Integer::sum);
-            } else {
-                delivery.notAdded.merge(item.getSourceId(), 1, Integer::sum);
+            int limit = ConfigUtil.CONFIG.getDownloadCount();
+            if (limit > 0 && delivery.count >= limit) continue;
+            var options = plan.choices.get(row.number());
+            if (occupied(ani, options, torrents, path)) continue;
+            for (Item item : options) {
+                if (!DownloadJournal.permits(ani, item, true)) continue;
+                if (only == null && ani.getDownloadNew() && row.number() >= plan.view().high()
+                        && !latest(plan, item)) continue;
+                if (item.getPubDate() != null && item.getPubDate().getTime()
+                        > clock.millis() - ConfigUtil.CONFIG.getDelayedDownload() * 60_000L) continue;
+                File torrent = TorrentUtil.saveTorrent(ani, item);
+                if (torrent == null || !torrent.isFile() || !TorrentUtil.singleVideo(torrent)
+                        || !delivery.hashes.add(item.getInfoHash())) continue;
+                if (!active(live) || !sameSettings(ani, live)) return;
+                budget--;
+                if (download(ani, item, path, torrent)) {
+                    delivery.added++;
+                    delivery.count++;
+                    delivery.additions.merge(item.getSourceId(), 1, Integer::sum);
+                    live.setCurrentEpisodeNumber(Math.max(Objects.requireNonNullElse(live.getCurrentEpisodeNumber(), 0),
+                            (int) row.number()));
+                    live.setLastDownloadTime(clock.millis());
+                } else delivery.notAdded.merge(item.getSourceId(), 1, Integer::sum);
+                break;
             }
         }
     }
 
-    private void refreshAniSubgroup(Ani ani, List<Item> items) {
-        String currentSubgroup = StrUtil.blankToDefault(ani.getSubgroup(), "");
-        if (StrUtil.isNotBlank(currentSubgroup) && !"未知字幕组".equals(currentSubgroup)) {
-            return;
+    private static boolean latest(EpisodePlan plan, Item item) {
+        var last = plan.grouped.values().stream().flatMap(Collection::stream)
+                .filter(i -> i.getSourceId().equals(item.getSourceId()) && SubscriptionRules.logical(i) <= plan.view().high())
+                .max(Comparator.comparingDouble(SubscriptionRules::logical)).orElse(item);
+        if (last.getPubDate() == null || item.getPubDate() == null) return last.getEpisode().equals(item.getEpisode());
+        return DateUtil.isSameDay(last.getPubDate(), item.getPubDate());
+    }
+
+    private boolean occupied(Ani ani, List<Item> options, List<TorrentsInfo> torrents, String path) {
+        for (var info : torrents) {
+            for (Item i : options) {
+                if (info.getHash().equalsIgnoreCase(i.getInfoHash()) || path.equals(info.getDownloadDir())
+                        && sameEpisodeName(ani.getOva(), ani.getSeason(), i.getEpisode(), i.getReName(), info.getName()))
+                    return true;
+            }
         }
-
-        String subgroup = items.stream()
-                .filter(item -> !Objects.equals(Boolean.FALSE, item.getMaster()))
-                .map(Item::getSubgroup)
-                .filter(StrUtil::isNotBlank)
-                .filter(it -> !"未知字幕组".equals(it))
-                .findFirst()
-                .orElseGet(() -> items.stream()
-                        .map(Item::getSubgroup)
-                        .filter(StrUtil::isNotBlank)
-                        .filter(it -> !"未知字幕组".equals(it))
-                        .findFirst()
-                        .orElse(""));
-
-        if (StrUtil.isBlank(subgroup)) {
-            return;
-        }
-
-        if (Objects.equals(ani.getSubgroup(), subgroup)) {
-            return;
-        }
-
-        ani.setSubgroup(subgroup);
+        return false;
     }
 
     /**
@@ -576,101 +645,6 @@ public class DownloadService {
         };
     }
 
-
-    /**
-     * 判断是否已经下载过
-     *
-     * @param ani
-     * @param item
-     * @param downloadList
-     * @return
-     */
-    public Boolean itemDownloaded(Ani ani, Item item, Boolean downloadList) {
-        Config config = ConfigUtil.CONFIG;
-        Integer season = ani.getSeason();
-        Boolean ova = ani.getOva();
-        String reName = item.getReName();
-        Double episode = item.getEpisode();
-
-        String downloadPath = getDownloadPath(ani);
-
-        if (downloadList) {
-            List<TorrentsInfo> torrentsInfos = TorrentUtil.getTorrentsInfos();
-            for (TorrentsInfo torrentsInfo : torrentsInfos) {
-                String downloadDir = torrentsInfo.getDownloadDir();
-                if (!Objects.equals(downloadDir, downloadPath)) {
-                    continue;
-                }
-                String name = torrentsInfo.getName();
-                boolean sameEpisode = sameEpisodeName(ova, season, episode, reName, name);
-                if (!sameEpisode) {
-                    continue;
-                }
-                return true;
-            }
-        }
-
-        Boolean rename = config.getRename();
-        if (!rename) {
-            return false;
-        }
-
-        String downloadPathTemplate = config.getDownloadPathTemplate();
-
-        if (StrUtil.isBlank(downloadPathTemplate)) {
-            return false;
-        }
-
-        Boolean fileExist = config.getFileExist();
-        if (!fileExist) {
-            return false;
-        }
-
-        List<File> files = FileUtils.listFileList(downloadPath);
-        String seasonEpisodeToken = getSeasonEpisodeToken(reName);
-
-        if (files.stream()
-                .filter(file -> {
-                    if (file.isFile()) {
-                        String extName = FileUtil.extName(file);
-                        if (StrUtil.isBlank(extName)) {
-                            return false;
-                        }
-                        return FileUtils.isVideoFormat(extName);
-                    }
-                    return true;
-                })
-                .anyMatch(file -> {
-                    if (ova) {
-                        return file.isFile() && FileUtils.isVideoFormat(file.getName());
-                    }
-
-                    if (StrUtil.isNotBlank(seasonEpisodeToken) && containsSeasonEpisodeToken(file.getName(), seasonEpisodeToken)) {
-                        return true;
-                    }
-
-                    String mainName = FileUtil.mainName(file);
-                    if (StrUtil.isBlank(mainName)) {
-                        return false;
-                    }
-                    mainName = mainName.trim().toUpperCase();
-                    if (!ReUtil.contains(StringEnum.SEASON_REG, mainName)) {
-                        return false;
-                    }
-
-                    String seasonStr = ReUtil.get(StringEnum.SEASON_REG, mainName, 1);
-
-                    String episodeStr = ReUtil.get(StringEnum.SEASON_REG, mainName, 2);
-
-                    if (StrUtil.isBlank(seasonStr) || StrUtil.isBlank(episodeStr)) {
-                        return false;
-                    }
-                    return season == Integer.parseInt(seasonStr) && episode == Double.parseDouble(episodeStr);
-                })) {
-            return true;
-        }
-        return false;
-    }
 
     private String getSeasonEpisodeToken(String name) {
         if (StrUtil.isBlank(name)) {

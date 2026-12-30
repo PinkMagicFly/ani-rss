@@ -1,4 +1,5 @@
 <template>
+  <EpisodeProgress ref="progress"/>
   <Edit ref="refEdit"/>
   <PlayList ref="playList"/>
   <Cover ref="refCover"/>
@@ -64,10 +65,11 @@
                               </el-text>
                             </el-tooltip>
                           </el-tag>
-                          <el-tag type="warning">
-                            {{ item['currentEpisodeNumber'] }} /
-                            {{ item['totalEpisodeNumber'] ? item['totalEpisodeNumber'] : '*' }}
-                          </el-tag>
+                          <el-tooltip :content="item.progressSummary || '查看逐集进度'">
+                            <el-button size="small" type="warning" plain @click="progress.show(item)">
+                              {{ item.progressLabel || '逐集进度' }}
+                            </el-button>
+                          </el-tooltip>
                           <el-tag type="danger" v-if="item.ova">
                             ova
                           </el-tag>
@@ -116,6 +118,8 @@
 </template>
 
 <script setup>
+import EpisodeProgress from "./EpisodeProgress.vue"
+const progress = ref()
 import {onMounted, ref} from "vue";
 import {Delete, Edit as EditIcon, Files} from "@element-plus/icons-vue"
 import Edit from "./Edit.vue";

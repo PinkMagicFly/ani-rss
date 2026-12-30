@@ -1,6 +1,9 @@
 package ani.rss.controller;
 
 import ani.rss.state.Activity;
+import ani.rss.commons.GsonStatic;
+import ani.rss.service.EpisodePlan;
+import com.google.gson.JsonObject;
 import ani.rss.state.DownloadRules;
 import ani.rss.state.LocalFiles;
 import ani.rss.state.SubscriptionRules;
@@ -69,7 +72,7 @@ public class AniController extends BaseController {
 
             if (ani.getUpload() == null) ani.setUpload(ConfigUtil.CONFIG.getUpload());
             if (ani.getMessage() == null) ani.setMessage(true);
-            ani.setRssChecks(Map.of()).setLastRssCheckTime(0L).setLastRssScheduleTriggerTime(0L);
+            ani.setTracking(null).setRssChecks(Map.of()).setLastRssCheckTime(0L).setLastRssScheduleTriggerTime(0L);
             SubscriptionRules.initialize(ani);
             Optional<Ani> first = AniUtil.ANI_LIST.stream()
                     .filter(it -> it.getId().equals(ani.getId()))
@@ -99,22 +102,14 @@ public class AniController extends BaseController {
                 }
             }
 
+            if (first.isEmpty()) ani.setTracking(new EpisodeTracking().setSeason(season)
+                    .setOva(ani.getOva()).setFirstFeed(true));
             next.add(ani);
             AniUtil.replaceSubscriptions(next);
             RssTask.wakeUp();
             Boolean enable = ani.getEnable();
             if (enable) {
                 RssTask.submit(downloadService, new RssSchedule.Request(ani, false));
-            } else {
-                // 如果未开启订阅则只获取一下集数
-                Activity.submit(() -> {
-                    try {
-                        int currentEpisodeNumber = ItemsUtil.currentEpisodeNumber(ani);
-                        ani.setCurrentEpisodeNumber(currentEpisodeNumber);
-                    } catch (Exception e) {
-                        log.error(ExceptionUtils.getMessage(e), e);
-                    }
-                });
             }
             log.info("添加订阅 {} {}", title, ani.getId());
 
@@ -296,7 +291,7 @@ public class AniController extends BaseController {
     @Auth
     @Operation(summary = "订阅列表")
     @PostMapping("/listAni")
-    public Result<List<Ani>> listAni() {
+    public Result<List<JsonObject>> listAni() {
         Config config = ConfigUtil.CONFIG;
 
         SortTypeEnum sortType = config.getSortType();
@@ -344,7 +339,20 @@ public class AniController extends BaseController {
             }).reversed());
         }
 
-        return Result.success(list);
+        // Never echo cached feed links or accept tracking state through ordinary edits.
+        return Result.success(list.stream().map(a -> {
+            Ani snapshot = ObjectUtil.clone(a);
+            EpisodePlan plan = null;
+            try {
+                plan = EpisodePlan.read(snapshot, downloadService, null, System.currentTimeMillis());
+            } catch (RuntimeException error) {
+                log.warn("本地进度不可用 {}", error.getClass().getSimpleName());
+            }
+            JsonObject row = GsonStatic.GSON.toJsonTree(snapshot.setTracking(null)).getAsJsonObject();
+            row.addProperty("progressLabel", plan == null ? "待核对" : plan.label());
+            row.addProperty("progressSummary", plan == null ? "本地进度不可用" : plan.summary());
+            return row;
+        }).toList());
     }
 
     @Auth
@@ -502,7 +510,7 @@ public class AniController extends BaseController {
                             .setId(UUID.fastUUID().toString());
                     if (ani.getUpload() == null) ani.setUpload(ConfigUtil.CONFIG.getUpload());
                     if (ani.getMessage() == null) ani.setMessage(true);
-                    ani.setRssChecks(Map.of());
+                    ani.setTracking(null).setRssChecks(Map.of());
                     SubscriptionRules.initialize(ani);
                     next.add(ani);
                     continue;

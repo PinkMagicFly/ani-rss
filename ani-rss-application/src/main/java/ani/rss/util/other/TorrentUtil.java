@@ -40,6 +40,17 @@ import java.util.Objects;
 public class TorrentUtil {
     public static BaseDownload DOWNLOAD;
 
+    public record Observed(String hash, String name, String directory, boolean complete) {}
+    private record Listing(String batch, BaseDownload downloader, List<Observed> rows) {}
+    private static volatile Listing listing;
+
+    // Reuse the last normal qB scan. Progress views never log in or start a scan.
+    public static List<Observed> observed() {
+        Listing snapshot = listing;
+        return snapshot != null && snapshot.downloader == DOWNLOAD
+                && Objects.equals(snapshot.batch, ConfigUtil.CONFIG.getBatchId()) ? snapshot.rows : List.of();
+    }
+
     /**
      * 获取任务列表
      *
@@ -47,7 +58,13 @@ public class TorrentUtil {
      */
     public static synchronized List<TorrentsInfo> getTorrentsInfos() {
         ThreadUtil.sleep(1000);
-        return DOWNLOAD == null ? List.of() : DOWNLOAD.getTorrentsInfos();
+        BaseDownload downloader = DOWNLOAD;
+        if (downloader == null) return List.of();
+        var torrents = downloader.getTorrentsInfos();
+        listing = new Listing(ConfigUtil.CONFIG.getBatchId(), downloader, torrents.stream()
+                .map(t -> new Observed(t.getHash(), t.getName(), t.getDownloadDir(),
+                        t.getSize() != null && t.getSize() > 0 && Objects.equals(t.getSize(), t.getCompleted()))).toList());
+        return torrents;
     }
 
     /**
@@ -188,6 +205,20 @@ public class TorrentUtil {
             return null;
         } finally {
             if (temporary != null) FileUtil.del(temporary);
+        }
+    }
+
+    /** RSS repair cannot authorize a second video hidden in the same payload. */
+    public static boolean singleVideo(File file) {
+        if (file.getName().endsWith(".txt")) return true;
+        try {
+            int videos = 0;
+            for (String name : new TorrentFile(file).getFilenames()) {
+                if (FileUtils.isVideoFormat(name) && ++videos > 1) return false;
+            }
+            return true;
+        } catch (Exception invalid) {
+            return false;
         }
     }
 

@@ -13,6 +13,7 @@ import ani.rss.service.*;
 import ani.rss.state.*;
 import ani.rss.state.DeliveryJournal.Row;
 import ani.rss.util.other.AniUtil;
+import ani.rss.util.other.ConfigUtil;
 import ani.rss.util.other.NotificationUtil;
 import cn.hutool.core.bean.BeanUtil;
 import org.junit.jupiter.api.*;
@@ -848,6 +849,50 @@ class DeliveryTests {
             }
             Files.writeString(mode, "typo");
             assertThrows(java.io.IOException.class, () -> RecoveryMode.read(temp));
+        }
+    }
+    @Test void progressBackfillsOnlyVerifiedFilesAndRetriesOnlyFailedCopies() throws Exception {
+        try (var paths = mockStatic(ConfigUtil.class, CALLS_REAL_METHODS)) {
+            paths.when(ConfigUtil::getConfigDir).thenReturn(temp.toFile());
+            String batch = Settings.load(temp, new ArrayList<>()).config().getBatchId();
+            CONFIG.setBatchId(batch).setDownloadPathTemplate(dir.toString()).setAutoDisabled(true);
+            ani.setFormBatch(batch).setUrl(local.base + "/rss/main").setUpload(false)
+                    .setMessage(false).setTotalEpisodeNumber(1);
+            SubscriptionRules.initialize(ani);
+            register();
+            DownloadService downloads = new DownloadService();
+            var preview = new DownloadService.Operation(ani.getId(), "PREVIEW", null, null, null, null);
+            var view = downloads.progress(preview);
+            assertTrue(view.review());
+            view = downloads.progress(new DownloadService.Operation(ani.getId(), "CONFIRM", view.range(),
+                    view.revision(), null, null));
+            assertTrue(view.ended());
+            ani.setUpload(true);
+            view = downloads.progress(preview);
+            assertFalse(view.ended());
+            assertEquals(EpisodePlan.Status.UPLOAD, view.rows().get(0).status());
+            assertEquals(Map.of(FILES, 1), local.calls());
+            view = downloads.progress(new DownloadService.Operation(ani.getId(), "RUN", null, view.revision(), null, null));
+            assertEquals(Map.of(FILES, 1), local.calls());
+            local.script(COPY, accepted("copy-1", VIDEO), accepted("copy-2", VIDEO));
+            local.script(ID, task("copy-1", 7));
+            assertTrue(copy());
+            poll();
+            view = downloads.progress(preview);
+            assertTrue(view.rows().get(0).retry());
+            assertFalse(view.rows().get(0).selectable());
+            downloads.progress(new DownloadService.Operation(ani.getId(), "UPLOAD", null, view.revision(), null, 1d));
+            local.script(QUERY + "?tid=copy-2", task("copy-2", 2));
+            assertTrue(copy());
+            poll();
+            assertTrue(downloads.progress(preview).stopped());
+            Files.delete(dir.resolve(VIDEO));
+            assertTrue(downloads.progress(preview).ended());
+            var calls = local.calls();
+            new FileCleanupTask(downloads).run(new CleanupJournal(journal.store()), Clock.systemUTC(), new AtomicBoolean(true));
+            assertEquals(calls, local.calls());
+            assertEquals(Map.of(FILES, 1, COPY, 2, QUERY, 2), calls);
+            System.out.println("08 判缺 OpenList=0，补传登记=0，上传 copy=2 info=2，清理 OpenList=0，qB add=0");
         }
     }
 }

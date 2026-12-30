@@ -20,6 +20,8 @@ import java.util.Map;
 @Accessors(chain = true)
 @Schema(description = "订阅")
 public class Ani implements Serializable {
+    private transient volatile long completionCheck;
+    private EpisodeTracking tracking;
     private String formBatch;
     private String sourceId;
     private Long ruleRevision;

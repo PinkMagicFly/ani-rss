@@ -131,7 +131,7 @@ public final class DownloadRules {
             List<Ani> subscriptions = new ArrayList<>(AniUtil.ANI_LIST);
             subscriptions.set(subscriptions.indexOf(current), next);
             LocalFiles.live().saveSubscriptions(current.getFormBatch(), subscriptions);
-            current.setNotDownload(next.getNotDownload()).setEpisodeBans(next.getEpisodeBans())
+            current.setCompletionCheck(0).setNotDownload(next.getNotDownload()).setEpisodeBans(next.getEpisodeBans())
                     .setTorrentBans(next.getTorrentBans()).setRuleRevision(next.getRuleRevision());
         }
     }

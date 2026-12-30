@@ -10,7 +10,7 @@ public enum RecoveryMode {
 
     private static volatile RecoveryMode current = BOOTING;
     private static final Set<String> READS = Set.of("login", "config", "listAni", "deliveryTasks",
-            "recoveryMode", "recoveryFiles", "recoveryHistory");
+            "recoveryMode", "episodeProgress", "recoveryFiles", "recoveryHistory");
 
     public static RecoveryMode current() { return current; }
 
@@ -31,6 +31,6 @@ public enum RecoveryMode {
 
     public boolean allows(String method) {
         return this == NORMAL || this != BOOTING && READS.contains(method)
-                || this == MANUAL && Set.of("previewAni", "refreshAni", "recoveryDecision").contains(method);
+                || this == MANUAL && Set.of("previewAni", "refreshAni", "episodeAction", "recoveryDecision").contains(method);
     }
 }

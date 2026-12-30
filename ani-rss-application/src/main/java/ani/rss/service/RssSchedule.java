@@ -99,6 +99,8 @@ public final class RssSchedule {
 
     public static long delay(Ani ani, Config config, long now) {
         if (!Boolean.TRUE.equals(ani.getEnable())) return Long.MAX_VALUE;
+        if (ani.getCompletionCheck() > now && Boolean.TRUE.equals(config.getAutoDisabled()))
+            return ani.getCompletionCheck() - now;
         Window window = window(ani, now);
         long next = Long.MAX_VALUE;
         for (String id : activeSources(ani, config).keySet()) {

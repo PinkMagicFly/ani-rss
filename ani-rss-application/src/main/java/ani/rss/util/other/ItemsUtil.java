@@ -307,40 +307,6 @@ public class ItemsUtil {
                 && !Boolean.TRUE.equals(ani.getOva());
     }
 
-    public static List<Integer> omitList(Ani ani) {
-        return checkOmissions(ani) ? missing(episodeMarkerNumbers(ani)) : new ArrayList<>();
-    }
-
-    public static List<Integer> omitList(Ani ani, Set<String> cache) {
-        return checkOmissions(ani) ? missing(markerNumbers(ani.getSeason(), cache)) : List.of();
-    }
-
-    private static List<Integer> missing(TreeSet<Integer> episodes) {
-        ArrayList<Integer> list = new ArrayList<>();
-        if (episodes.isEmpty()) {
-            return list;
-        }
-
-        int max = episodes.last();
-        int min = episodes.first();
-        if (max == min) {
-            return list;
-        }
-
-        for (int ep = min; ep <= max; ep++) {
-            if (episodes.contains(ep)) {
-                // 包含该集
-                continue;
-            }
-            if (50 < list.size()) {
-                // 防止list过多
-                return list;
-            }
-            list.add(ep);
-        }
-        return list;
-    }
-
     public static TreeSet<Integer> episodeMarkerNumbers(Ani ani) {
         File dir = TorrentUtil.torrentDirectory(ConfigUtil.getConfigDir(), ani);
         File[] files = dir.listFiles(file -> file.isFile() && StrUtil.endWithIgnoreCase(file.getName(), ".episode"));
@@ -361,23 +327,13 @@ public class ItemsUtil {
         return episodes;
     }
 
-    public static synchronized boolean episodeMarkersCompleted(Ani ani) {
-        Integer totalEpisodeNumber = ani.getTotalEpisodeNumber();
-        if (Objects.isNull(totalEpisodeNumber) || totalEpisodeNumber < 1) {
-            return false;
-        }
-
-        TreeSet<Integer> episodes = episodeMarkerNumbers(ani);
-        return episodes.size() == totalEpisodeNumber;
-    }
-
     /**
      * 检测是否缺集
      *
      * @param ani
      */
-    public static synchronized void omit(Ani ani, List<Item> checked) {
-        List<Integer> list = omitList(ani);
+    public static synchronized void omit(Ani ani, List<Integer> list) {
+        if (!checkOmissions(ani)) return;
 
         if (list.isEmpty()) {
             return;
@@ -393,10 +349,6 @@ public class ItemsUtil {
         Map<Integer, String> missing = new LinkedHashMap<>();
 
         for (Integer ep : list) {
-            var candidates = checked.stream().filter(item -> SubscriptionRules.logical(item) == ep).toList();
-            if (ani.getEpisodeBans().contains(ep.doubleValue()) || ani.getNotDownload().contains(ep.doubleValue())
-                    || !candidates.isEmpty() && candidates.stream().noneMatch(item ->
-                    DownloadJournal.reason(ani, item) == DownloadJournal.Reason.ALLOW)) continue;
             String s = StrFormatter.format("缺少集数 {} S{}E{}", title, String.format("%02d", season), String.format("%02d", ep));
             missing.put(ep, s);
         }
@@ -411,14 +363,6 @@ public class ItemsUtil {
         } catch (SQLException e) {
             log.warn("{} 提醒登记失败", event);
         }
-    }
-
-    public static int currentEpisodeNumber(Ani ani) {
-        TreeSet<Integer> episodes = episodeMarkerNumbers(ani);
-        if (episodes.isEmpty()) {
-            return 0;
-        }
-        return episodes.last();
     }
 
     /**
