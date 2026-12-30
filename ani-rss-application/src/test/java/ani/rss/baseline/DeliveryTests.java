@@ -815,7 +815,7 @@ class DeliveryTests {
             register();
             local.torrents = "[]";
             var states = new java.util.concurrent.ConcurrentLinkedQueue<>(List.of(
-                    "stalledUP", "uploading", "uploading", "stoppedUP", "stoppedUP", "stalledUP"));
+                    "stalledUP", "uploading", "uploading", "uploading", "stoppedUP", "stoppedUP"));
             local.onInventory = () -> {
                 String state = states.poll();
                 if (state != null) snapshot(state);
@@ -838,7 +838,7 @@ class DeliveryTests {
                 if (scenario.equals("lostTag")) tag = "";
                 snapshot("stoppedUP");
                 if (scenario.equals("replaced")) local.torrents = local.torrents.replace("1234,", "2345,");
-                local.script(INFO, old, local.torrents, local.torrents);
+                local.script(INFO, old, local.torrents, local.torrents, local.torrents);
                 return true;
             }).when(qb).pause(any());
             local.script(ID, task("copy-1", 2));
