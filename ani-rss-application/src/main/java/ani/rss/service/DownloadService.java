@@ -288,6 +288,18 @@ public class DownloadService {
         EpisodePlan plan = new EpisodePlan(snapshot, local, null, clock.millis());
         synchronized (AniUtil.class) {
             if (!active(live) || !sameSettings(snapshot, live)) return;
+            boolean subgroupChanged = false;
+            if ("未知字幕组".equals(live.getSubgroup())) {
+                String subgroup = results.stream().filter(result -> result.sourceId().equals(live.getSourceId()))
+                        .flatMap(result -> result.items().stream())
+                        .map(Item::getSubgroup)
+                        .filter(group -> StrUtil.isNotBlank(group) && !"未知字幕组".equals(group))
+                        .findFirst().orElse(null);
+                if (subgroup != null) {
+                    live.setSubgroup(subgroup);
+                    subgroupChanged = true;
+                }
+            }
             if (!plan.view().review()) {
                 if (plan.view().high() > 0) tracking.setFirstFeed(false).setMapping(EpisodePlan.mapping(snapshot));
                 tracking.setObserved(plan.view().high()).setPreviousTotal(plan.total);
@@ -295,6 +307,7 @@ public class DownloadService {
                         .collect(java.util.stream.Collectors.toSet()));
             }
             live.setTracking(tracking);
+            if (subgroupChanged) AniUtil.sync();
         }
         if (plan.view().review()) return;
         ItemsUtil.procrastinating(snapshot, fresh.stream().filter(i -> DownloadJournal.permits(snapshot, i, true)).toList());

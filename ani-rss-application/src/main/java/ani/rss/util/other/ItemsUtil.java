@@ -225,7 +225,7 @@ public class ItemsUtil {
             }
 
             Item addNewItem = ObjectUtil.clone(newItem);
-            String resolvedSubgroup = RssDownloadRuleUtil.resolveSubgroup(ani, itemTitle, newItem.getSubgroup());
+            String resolvedSubgroup = RssDownloadRuleUtil.resolveSubgroup(itemTitle, newItem.getSubgroup());
 
             addNewItem
                     .setEpisode(1.0)
