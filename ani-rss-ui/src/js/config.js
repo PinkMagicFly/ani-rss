@@ -104,7 +104,7 @@ export let configData = {
 }
 
 export const events = {
-    DOWNLOAD_START: '开始下载', DOWNLOAD_END: '下载完成', ERROR: '错误',
+    DOWNLOAD_START: '开始下载', DOWNLOAD_END: '下载完成', UPLOAD_END: '上传完成', ERROR: '错误',
     OMIT: '缺集', PROCRASTINATING: '摸鱼检测', COMPLETED: '订阅完结'
 }
 
@@ -127,6 +127,5 @@ export function channelHint(config, upload, ani) {
     if (missing) return missing
     if (!upload) return selected.statusList.map(key => events[key]).join('、')
     if (ani?.ova && !ani.customUploadEnable && !selected.openListUploadOvaPath) return '缺少剧场版上传目录'
-    if (!selected.openListUploadNoOverwriteConfirmed) return '未确认防覆盖，仅登记文件'
     return ani?.customUploadEnable ? '使用本订阅上传目录' : '使用全局上传目录'
 }

@@ -376,7 +376,7 @@ public final class StateStore {
     }
 
     static int recover(Connection db, long now) throws SQLException {
-        return update(db, """
+        int changed = update(db, """
                 UPDATE work SET status=CASE WHEN status='CLAIMED' OR kind='CLEANUP' THEN 'READY' ELSE 'UNKNOWN' END,
                 attempts=attempts-(status='CLAIMED' AND kind IN ('COPY','MESSAGE') AND attempts>0),
                 error_kind=CASE WHEN kind='COPY' AND status='INTENT' THEN '提交结果未知'
@@ -384,6 +384,11 @@ public final class StateStore {
                                 ELSE error_kind END,
                 token=NULL,lease_until=NULL WHERE status IN ('INTENT','CLAIMED') AND lease_until<=?
                 """, now);
+        changed += update(db, """
+                UPDATE work SET status='READY',error_kind=NULL,next_run=0,token=NULL,lease_until=NULL
+                WHERE kind='COPY' AND status='UNKNOWN' AND error_kind='POLICY_REQUIRED' AND external_id IS NULL
+                """);
+        return changed;
     }
 
     /** Only at process startup or after draining the previous batch. No live lease can survive. */

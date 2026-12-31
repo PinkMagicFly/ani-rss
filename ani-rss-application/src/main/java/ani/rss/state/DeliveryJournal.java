@@ -99,6 +99,21 @@ public final class DeliveryJournal {
         store.transaction(db -> { message(db, d.episode, d.candidate, d.version, message); return null; });
     }
 
+    public void uploadCompleted(Job job, String filename, String subgroup) throws SQLException {
+        store.transaction(db -> {
+            try (var stmt = prepare(db, "SELECT episode_id,candidate_id,version FROM work WHERE id=? AND kind='COPY' AND status='SUCCEEDED'",
+                    job.id); var rs = stmt.executeQuery()) {
+                if (!rs.next()) return null;
+                long episode = rs.getLong(1);
+                long candidateValue = rs.getLong(2);
+                Long candidate = rs.wasNull() ? null : candidateValue;
+                Message event = new Message(NotificationStatusEnum.UPLOAD_END, filename + " 上传完成", subgroup);
+                message(db, episode, candidate, rs.getString(3) + "/upload/" + job.id, event);
+            }
+            return null;
+        });
+    }
+
     public boolean finish(Download d, List<Media> files, Message message, String hold, long now) throws SQLException {
         return store.transaction(db -> {
             if (update(db, """
