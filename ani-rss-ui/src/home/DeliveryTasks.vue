@@ -58,7 +58,7 @@
 </template>
 
 <script setup>
-import {ref, computed, onMounted} from 'vue'
+import {ref, computed, onMounted, onUnmounted} from 'vue'
 import {ElMessage, ElMessageBox} from 'element-plus'
 import * as http from '@/js/http.js'
 import {events} from '@/js/config.js'
@@ -70,6 +70,7 @@ const rows = ref([]), busy = ref(false), failed = ref(false)
 const locked = computed(() => busy.value || failed.value)
 const decidable = computed(() => !locked.value && ['NORMAL','MANUAL'].includes(props.mode))
 const title = ref(''), episode = ref(''), source = ref(''), stage = ref(''), error = ref('')
+let refreshTimer
 const time = value => new Date(value).toLocaleString()
 const filtered = computed(() => rows.value.filter(row =>
     (!stage.value || row.kind === stage.value) &&
@@ -135,6 +136,8 @@ async function decide(task, action) {
   await run(() => http.recoveryDecision({copy: file.copy, identity: file.identity, destination: file.destination, action}))
 }
 onMounted(load)
+onMounted(() => { refreshTimer = setInterval(() => { if (!busy.value) read() }, 5000) })
+onUnmounted(() => clearInterval(refreshTimer))
 </script>
 
 <style scoped>

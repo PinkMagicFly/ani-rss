@@ -97,10 +97,6 @@ public final class DeliveryWorker {
             return;
         }
         if (!poll) {
-            if (!Boolean.TRUE.equals(c.getOpenListUploadNoOverwriteConfirmed())) {
-                pause(job, t, POLICY_REQUIRED.name());
-                return;
-            }
             seeding.beforeSubmit(job.id());
             try {
                 Path source = Path.of(job.source());
@@ -134,7 +130,11 @@ public final class DeliveryWorker {
         Tracking updated = new Tracking(t.origin(), t.mapped(), t.polls() + 1, 0,
                 task.progress() > t.progress() ? now : t.advancedAt(), Math.max(task.progress(), t.progress()));
         switch (task.state()) {
-            case SUCCEEDED -> journal.result(job, SUCCEEDED, task.id(), updated, null, 0, now);
+            case SUCCEEDED -> {
+                journal.result(job, SUCCEEDED, task.id(), updated, null, 0, now);
+                if (ani != null)
+                    journal.uploadCompleted(job, Path.of(job.target()).getFileName().toString(), ani.getSubgroup());
+            }
             case CANCELLED -> journal.result(job, CANCELLED, task.id(), updated, "已取消", 0, now);
             case FAILED -> journal.result(job, UNKNOWN, task.id(), updated, COPY_FAILED.name(), 0, now);
             case UNKNOWN -> pause(job, updated, "未知状态");

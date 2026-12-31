@@ -12,6 +12,7 @@ public enum NotificationStatusEnum {
      * 下载完成
      */
     DOWNLOAD_END("🎉", "下载完成"),
+    UPLOAD_END("☁️", "上传完成"),
     /**
      * 缺集
      */

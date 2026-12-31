@@ -15,8 +15,6 @@
     <template v-if="upload">
       <el-form-item label="本机地址"><el-input v-model="row.openListUploadHost" placeholder="http://127.0.0.1:5244"/></el-form-item>
       <el-form-item label="API Key"><el-input v-model="row.openListUploadApiKey" show-password autocomplete="new-password"/></el-form-item>
-      <el-checkbox v-model="row.openListUploadNoOverwriteConfirmed">已核实目标存储拒绝同名覆盖</el-checkbox>
-      <p v-if="!row.openListUploadNoOverwriteConfirmed">未确认时仅登记文件，暂停新复制。</p>
       <details>
         <summary>高级设置 · 目录与映射 {{ row.openListUploadPath ? '已设置' : '待配置' }}</summary>
         <el-form-item label="上传目录"><el-input v-model="row.openListUploadPath"/></el-form-item>

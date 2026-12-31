@@ -33,6 +33,8 @@ public final class DownloadCompletion {
     }
 
     public static NotificationConfig selected(Ani ani, NotificationStatusEnum event) {
+        if (event == NotificationStatusEnum.DOWNLOAD_START || event == NotificationStatusEnum.DOWNLOAD_END)
+            return null;
         NotificationConfig c = CONFIG.getMessageSettings().stream().filter(n -> Boolean.TRUE.equals(n.getEnable()))
                 .findFirst().orElse(null);
         return Boolean.TRUE.equals(ani.getMessage()) && c != null && c.getStatusList() != null
@@ -110,7 +112,6 @@ public final class DownloadCompletion {
                 Path mapped = map(upload, source);
                 if (mapped.getName(0).equals(target.getName(0))) throw new IOException("来源和目标挂载相同");
                 t = new Tracking(OpenListClient.origin(upload), mapped.toString(), 0, 0, 0, 0);
-                if (!Boolean.TRUE.equals(upload.getOpenListUploadNoOverwriteConfirmed())) error = Issue.POLICY_REQUIRED.name();
             }
             result.add(new Media(relative, video ? "VIDEO" : "SUBTITLE", source.toString(), identity,
                     f.getSize(), target == null ? null : target.resolve(name).toString(), t, error));
