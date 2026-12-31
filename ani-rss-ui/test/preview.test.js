@@ -16,10 +16,10 @@ async function setup(name, props, http, onMounted) {
   const source = readFileSync(new URL('../src/home/' + name + '.vue', import.meta.url), 'utf8')
   const {descriptor} = parse(source)
   const {content} = compileScript(descriptor, {id: name})
-  const context = createContext({window: {}})
+  const context = createContext({window: {}, setInterval() { return 1 }, clearInterval() {}})
   const component = new SourceTextModule(content, {context})
   const imports = new Map([
-    ['vue', {ref, computed, watch, onMounted}],
+    ['vue', {ref, computed, watch, onMounted, onUnmounted() {}}],
     ['element-plus', {ElMessage: {success() {}, warning() {}, error() {}}, ElMessageBox: {confirm: async () => {}}}],
     ['@/js/config.js', config],
     ['@/js/ani.js', aniHelpers],

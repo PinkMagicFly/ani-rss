@@ -289,16 +289,13 @@ public class DownloadService {
         synchronized (AniUtil.class) {
             if (!active(live) || !sameSettings(snapshot, live)) return;
             boolean subgroupChanged = false;
-            if ("未知字幕组".equals(live.getSubgroup())) {
+            if (RssDownloadRuleUtil.isUnknownSubgroup(live.getSubgroup())) {
                 String subgroup = results.stream().filter(result -> result.sourceId().equals(live.getSourceId()))
                         .flatMap(result -> result.items().stream())
                         .map(Item::getSubgroup)
                         .filter(group -> StrUtil.isNotBlank(group) && !"未知字幕组".equals(group))
                         .findFirst().orElse(null);
-                if (subgroup != null) {
-                    live.setSubgroup(subgroup);
-                    subgroupChanged = true;
-                }
+                subgroupChanged = applyDiscoveredSubgroup(snapshot, live, subgroup);
             }
             if (!plan.view().review()) {
                 if (plan.view().high() > 0) tracking.setFirstFeed(false).setMapping(EpisodePlan.mapping(snapshot));
@@ -314,6 +311,16 @@ public class DownloadService {
         deliver(live, plan, delivery, login, null);
         ItemsUtil.omit(snapshot, plan.rows.stream().filter(r -> r.status() == EpisodePlan.Status.WAIT)
                 .map(r -> (int) r.number()).toList());
+    }
+
+    static boolean applyDiscoveredSubgroup(Ani snapshot, Ani live, String subgroup) {
+        if (RssDownloadRuleUtil.isUnknownSubgroup(subgroup)
+                || !RssDownloadRuleUtil.isUnknownSubgroup(live.getSubgroup())) return false;
+        // This inferred metadata change is also reflected in the round snapshot so
+        // the delivery guard does not mistake it for a concurrent settings edit.
+        snapshot.setSubgroup(subgroup);
+        live.setSubgroup(subgroup);
+        return true;
     }
 
     // One serial admission point for new releases, automatic repair and manual repair.

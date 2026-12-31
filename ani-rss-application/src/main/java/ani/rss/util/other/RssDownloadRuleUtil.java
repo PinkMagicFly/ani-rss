@@ -63,8 +63,8 @@ public class RssDownloadRuleUtil {
     }
 
     public static String resolveSubgroup(String title, String currentSubgroup) {
-        if (StrUtil.isNotBlank(currentSubgroup) && !"未知字幕组".equals(currentSubgroup)) {
-            return currentSubgroup;
+        if (!isUnknownSubgroup(currentSubgroup)) {
+            return currentSubgroup.trim();
         }
 
         String titleSubgroup = inferSubgroupFromTitle(title);
@@ -73,6 +73,10 @@ public class RssDownloadRuleUtil {
         }
 
         return "未知字幕组";
+    }
+
+    public static boolean isUnknownSubgroup(String subgroup) {
+        return StrUtil.isBlank(subgroup) || "未知字幕组".equals(subgroup.trim());
     }
 
     public static String inferSubgroupFromTitle(String title) {

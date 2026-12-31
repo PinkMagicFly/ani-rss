@@ -1,19 +1,21 @@
-FROM maven:3.9-eclipse-temurin-25-libatomic@sha256:5fbca2c16d258f9ee3809b9c46d7a6d4fd64b300ce169bf9ce9c485fc4ff3439 AS verifier
+FROM maven:3.9-eclipse-temurin-25@sha256:93b8a14ea2f412782e4e842651273b4d903e35cc496284f178fbbe2d67d00976 AS verifier
 COPY docker/VerifyRuntime.java /tmp/VerifyRuntime.java
 RUN javac --release 17 -d /verify /tmp/VerifyRuntime.java
 
 FROM eclipse-temurin:25-jre-noble@sha256:e1f573688f5faf6da5726c0edc3a52bfd8b160f512532ba3aa5a37a79d5c9ffb
 ENTRYPOINT []
 
-COPY --chmod=755 docker/run.sh /run.sh
-COPY --chmod=755 docker/exec.sh /exec.sh
+COPY docker/run.sh /run.sh
+COPY docker/exec.sh /exec.sh
+RUN chmod 755 /run.sh /exec.sh
 WORKDIR /usr/app
 COPY ani-rss-application/target/ani-rss.jar ani-rss.jar
 ARG VERSION
 ARG REVISION
 ARG CREATED
 ARG JAR_SHA256
-RUN --mount=type=bind,from=verifier,source=/verify,target=/verify \
+COPY --from=verifier /verify /verify
+RUN \
     test -n "$VERSION" && test -n "$REVISION" && test -n "$CREATED" && \
     echo "$JAR_SHA256  ani-rss.jar" | sha256sum -c - && \
     command -v setpriv && java -cp /verify VerifyRuntime "$VERSION" "$REVISION" "$CREATED"

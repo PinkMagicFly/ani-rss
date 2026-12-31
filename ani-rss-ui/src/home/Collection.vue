@@ -90,6 +90,7 @@
                   <el-date-picker
                       v-model="data.ani.releaseDate"
                       style="max-width: 150px;"
+                      value-format="YYYY-MM-DD"
                   />
                 </div>
               </el-form-item>
