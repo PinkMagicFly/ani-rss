@@ -62,7 +62,7 @@ public class RssDownloadRuleUtil {
         return true;
     }
 
-    public static String resolveSubgroup(Ani ani, String title, String currentSubgroup) {
+    public static String resolveSubgroup(String title, String currentSubgroup) {
         if (StrUtil.isNotBlank(currentSubgroup) && !"未知字幕组".equals(currentSubgroup)) {
             return currentSubgroup;
         }
@@ -72,12 +72,7 @@ public class RssDownloadRuleUtil {
             return titleSubgroup;
         }
 
-        String ruleName = StrUtil.blankToDefault(ani.getRssDownloadRuleName(), "");
-        if (StrUtil.isNotBlank(ruleName)) {
-            return ruleName;
-        }
-
-        return currentSubgroup;
+        return "未知字幕组";
     }
 
     public static String inferSubgroupFromTitle(String title) {
